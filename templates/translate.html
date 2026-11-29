@@ -33,11 +33,55 @@
     <button class="primary-button" type="submit">Translate phrase</button>
   </form>
 
+  {% if suggestions %}
+    <dialog class="suggestion-dialog" id="suggestion-dialog" aria-labelledby="suggestion-title">
+      <div class="suggestion-dialog-header">
+        <div>
+          <h2 id="suggestion-title">Faeric suggestions</h2>
+          <p>Review the generated spelling. Edit it before accepting if you want.</p>
+        </div>
+        <button class="text-button suggestion-close" type="button" aria-label="Close suggestions">×</button>
+      </div>
+      <p class="suggestion-source-note">Word-level translation candidates come from the free MyMemory service. The unknown words are sent online to look up Spanish, French, and Latin equivalents.</p>
+      <div class="suggestion-list">
+        {% for suggestion in suggestions %}
+          <article class="suggestion-card">
+            <div class="suggestion-heading">
+              <strong>{{ suggestion.english }}</strong>
+              <span>Based on {{ suggestion.source_language }} “{{ suggestion.source_word }}”</span>
+            </div>
+            {% if suggestion.alternatives|length > 1 %}
+              <p class="suggestion-alternatives">Other candidates:
+                {% for alternative in suggestion.alternatives if alternative.language != suggestion.source_language %}
+                  {{ alternative.language }} “{{ alternative.word }}”{% if not loop.last %}, {% endif %}
+                {% endfor %}
+              </p>
+            {% endif %}
+            <form method="post" action="{{ url_for('translate') }}" class="suggestion-accept-form">
+              <input type="hidden" name="action" value="accept_suggestion">
+              <input type="hidden" name="source_text" value="{{ original }}">
+              <input type="hidden" name="suggestion_english" value="{{ suggestion.english }}">
+              <input type="hidden" name="suggestion_source_language" value="{{ suggestion.source_language }}">
+              <label>Suggested Faeric word
+                <input class="faeric-text" name="suggestion_faeric" value="{{ suggestion.faeric }}" maxlength="120" required>
+              </label>
+              <p class="suggestion-pronunciation">Pronunciation: {{ suggestion.pronunciation }}</p>
+              <div class="suggestion-actions">
+                <button class="primary-button" type="submit">Accept and add to dictionary</button>
+                <button class="secondary-button reject-suggestion" type="button">Reject</button>
+              </div>
+            </form>
+          </article>
+        {% endfor %}
+      </div>
+    </dialog>
+  {% endif %}
+
   <section class="recent-section">
     <div class="section-heading"><h2>Recent translations</h2><a href="{{ url_for('history') }}">View history</a></div>
     {% if recent %}
       {% for row in recent %}
-        <div class="recent-row"><span class="{% if row.source_language == 'fae' %}faeric-text{% endif %}">{{ row.original_text }}</span><span class="recent-result"><span class="{% if row.target_language == 'fae' %}faeric-text{% endif %}">{{ row.translated_text }}</span>{% if row.target_language == 'fae' and row.pronunciation_text %}<small>{{ row.pronunciation_text }}</small>{% endif %}</span><time>{{ row.created_at }}</time></div>
+        <div class="recent-row"><span class="{% if row.source_language == 'fae' %}faeric-text{% endif %}">{{ row.original_text }}</span><span class="recent-result"><span class="{% if row.target_language == 'fae' %}faeric-text{% endif %}">{{ row.translated_text }}</span>{% if row.target_language == 'fae' and row.pronunciation_text %}<small>{{ row.pronunciation_text|pronunciation_case }}</small>{% endif %}</span><time>{{ row.created_at }}</time></div>
       {% endfor %}
     {% else %}<p class="empty-state">Your saved translations will show up here.</p>{% endif %}
   </section>
@@ -72,4 +116,41 @@
       });
     })();
   </script>
+  {% if suggestions %}
+    <script>
+      (() => {
+        const dialog = document.getElementById("suggestion-dialog");
+        if (!dialog) return;
+        if (typeof dialog.showModal === "function") dialog.showModal();
+        else dialog.setAttribute("open", "");
+
+        dialog.querySelectorAll(".suggestion-accept-form").forEach((form) => {
+          const faericInput = form.querySelector('[name="suggestion_faeric"]');
+          const pronunciation = form.querySelector(".suggestion-pronunciation");
+          const refreshPronunciation = () => {
+            const marked = [...faericInput.value.toLowerCase()].map((character) =>
+              "aeiou".includes(character) ? `${character}ː` : character
+            ).join("");
+            const firstLetter = marked.search(/[a-z]/i);
+            const sentenceCase = firstLetter < 0
+              ? marked
+              : marked.slice(0, firstLetter) + marked[firstLetter].toUpperCase()
+                + marked.slice(firstLetter + 1);
+            pronunciation.textContent = `Pronunciation: ${sentenceCase}`;
+          };
+          faericInput.addEventListener("input", refreshPronunciation);
+        });
+
+        dialog.querySelector(".suggestion-close").addEventListener("click", () => {
+          dialog.close();
+        });
+        dialog.querySelectorAll(".reject-suggestion").forEach((button) => {
+          button.addEventListener("click", () => {
+            button.closest(".suggestion-card").remove();
+            if (!dialog.querySelector(".suggestion-card")) dialog.close();
+          });
+        });
+      })();
+    </script>
+  {% endif %}
 {% endblock %}

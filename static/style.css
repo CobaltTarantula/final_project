@@ -43,6 +43,24 @@ textarea::placeholder, .placeholder-result { color: #8a948b; }
 .pronunciation-result .field-label { margin: 0; }
 .field-hint, .unknown-note { margin: auto 0 0; color: var(--muted); font-size: 12px; }
 .unknown-note { color: #765b2d; }
+.suggestion-dialog { width: min(620px, calc(100vw - 32px)); max-height: 86vh; padding: 22px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); background: var(--paper); box-shadow: 0 22px 70px #17221940; }
+.suggestion-dialog::backdrop { background: #18221b80; }
+.suggestion-dialog-header { display: flex; justify-content: space-between; align-items: start; gap: 18px; }
+.suggestion-dialog-header h2 { font-size: 20px; }
+.suggestion-dialog-header p, .suggestion-source-note, .suggestion-alternatives, .suggestion-pronunciation { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+.suggestion-close { font-size: 24px; line-height: 1; }
+.suggestion-source-note { margin: 15px 0; padding: 9px 11px; border-radius: 7px; background: var(--green-soft); }
+.suggestion-list { display: grid; gap: 12px; max-height: 56vh; overflow-y: auto; }
+.suggestion-card { padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.suggestion-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.suggestion-heading span { color: var(--muted); font-size: 12px; }
+.suggestion-alternatives { margin: 4px 0 10px; }
+.suggestion-accept-form label { display: grid; gap: 5px; margin-top: 12px; color: var(--muted); font-size: 12px; }
+.suggestion-accept-form input { width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); font-size: 15px; }
+.suggestion-accept-form input.faeric-text { color: var(--ink); }
+.suggestion-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.suggestion-actions .primary-button { margin-top: 0; padding: 8px 12px; font-size: 13px; }
+.suggestion-actions .secondary-button { font-size: 13px; }
 .primary-button { display: inline-flex; align-items: center; justify-content: center; margin-top: 15px; padding: 10px 17px; border: 0; border-radius: 8px; background: var(--green); color: #fff; font: inherit; font-weight: 550; cursor: pointer; }
 .primary-button:hover { background: #2d4b38; }
 .recent-section, .list-section { margin-top: 34px; }

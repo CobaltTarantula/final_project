@@ -1,11 +1,17 @@
 """A small local English/Faeric translator backed by SQLite."""
 
 import csv
+import html
 import io
+import json
 import os
 import re
 import sqlite3
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, url_for
@@ -26,6 +32,9 @@ NON_POSSESSIVE_CONTRACTION_OWNERS = {
 MAX_TEXT_LENGTH = 500
 LEXICON_PAGE_SIZE = 50
 LEXICON_LOOKUP_BATCH_SIZE = 500
+DONOR_LANGUAGES = (("es", "Spanish"), ("fr", "French"), ("la", "Latin"))
+MYMEMORY_TRANSLATION_URL = "https://api.mymemory.translated.net/get"
+MYMEMORY_TIMEOUT_SECONDS = 4
 
 # Transcribed from sources/Fae Rune Pronunciation Guide and Dictionary.docx.
 # The Faeric spellings are the document's Latin-keyboard rune transcriptions.
@@ -296,6 +305,13 @@ def initialize_db():
             pronunciation_text TEXT NOT NULL DEFAULT '',
             unknown_words TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS donor_translation_cache (
+            english_norm TEXT NOT NULL,
+            language TEXT NOT NULL,
+            translation TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (english_norm, language)
         );
 
         CREATE INDEX IF NOT EXISTS idx_history_created
@@ -689,6 +705,226 @@ def pronunciation_for_affix(value):
     return "".join(RUNE_PRONUNCIATIONS.get(char) or char for char in value)
 
 
+def normalize_pronunciation_text(value):
+    """Use sentence case for the pronunciation displayed beneath Faeric text."""
+    lowered = value.lower()
+    for index, character in enumerate(lowered):
+        if character.isalpha():
+            return lowered[:index] + character.upper() + lowered[index + 1:]
+    return lowered
+
+
+def fetch_mymemory_translation(word, language):
+    params = urllib.parse.urlencode({
+        "q": word,
+        "langpair": f"en|{language}",
+        "mt": "1",
+    })
+    request_object = urllib.request.Request(
+        f"{MYMEMORY_TRANSLATION_URL}?{params}",
+        headers={"User-Agent": "FaericTranslator/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(
+            request_object, timeout=MYMEMORY_TIMEOUT_SECONDS
+        ) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (OSError, TimeoutError, urllib.error.URLError, json.JSONDecodeError):
+        # Leave transient failures uncached so a later request can retry.
+        return None
+
+    if not isinstance(payload, dict) or str(payload.get("responseStatus", "")) != "200":
+        return None
+    response_data = payload.get("responseData")
+    if not isinstance(response_data, dict):
+        return None
+
+    translated = html.unescape(
+        str(response_data.get("translatedText", ""))
+    ).strip().strip(".,;:!?\"“”")
+    if not translated or any(character.isspace() for character in translated):
+        return ""
+    if normalize_english(translated) == normalize_english(word):
+        return ""
+    if not any(character.isalpha() for character in translated):
+        return ""
+    return translated
+
+
+def donor_translations_for_word(db, word):
+    """Return cached or free word-level Spanish, French, and Latin candidates."""
+    normalized = normalize_english(word)
+    cached_rows = {
+        row["language"]: row["translation"]
+        for row in db.execute(
+            "SELECT language, translation FROM donor_translation_cache "
+            "WHERE english_norm = ?",
+            (normalized,),
+        )
+    }
+    missing = [
+        (code, name) for code, name in DONOR_LANGUAGES if code not in cached_rows
+    ]
+    if missing:
+        with ThreadPoolExecutor(max_workers=len(missing)) as executor:
+            fetched = list(executor.map(
+                lambda item: fetch_mymemory_translation(word, item[0]), missing
+            ))
+        for (code, _name), translation in zip(missing, fetched):
+            if translation is None:
+                continue
+            cached_rows[code] = translation
+            db.execute(
+                "INSERT OR REPLACE INTO donor_translation_cache "
+                "(english_norm, language, translation) VALUES (?, ?, ?)",
+                (normalized, code, translation),
+            )
+
+    return [
+        {"code": code, "language": name, "word": cached_rows[code]}
+        for code, name in DONOR_LANGUAGES
+        if cached_rows.get(code)
+    ]
+
+
+def orthographic_key(value):
+    decomposed = unicodedata.normalize("NFKD", value).casefold()
+    return "".join(
+        character for character in decomposed
+        if not unicodedata.combining(character)
+        and (character.isalpha() or character == "'")
+    )
+
+
+def normalized_edit_distance(left, right):
+    left = orthographic_key(left)
+    right = orthographic_key(right)
+    if not left and not right:
+        return 0.0
+    previous = list(range(len(right) + 1))
+    for left_index, left_character in enumerate(left, start=1):
+        current = [left_index]
+        for right_index, right_character in enumerate(right, start=1):
+            current.append(min(
+                current[-1] + 1,
+                previous[right_index] + 1,
+                previous[right_index - 1] + (left_character != right_character),
+            ))
+        previous = current
+    return previous[-1] / max(len(left), len(right), 1)
+
+
+def faeric_edit_neighbors(word):
+    alphabet = "abcdefghijklmnopqrstuvwxyz'"
+    if not word or len(word) > 32:
+        return set()
+    neighbors = set()
+    for index, character in enumerate(word):
+        neighbors.add(word[:index] + word[index + 1:])
+        for replacement in alphabet:
+            if replacement != character:
+                neighbors.add(word[:index] + replacement + word[index + 1:])
+        if index + 1 < len(word):
+            neighbors.add(
+                word[:index] + word[index + 1] + character + word[index + 2:]
+            )
+    if len(word) < 32:
+        for index in range(len(word) + 1):
+            for inserted in alphabet:
+                neighbors.add(word[:index] + inserted + word[index:])
+    return {candidate for candidate in neighbors if candidate}
+
+
+def distinctness_score(candidate, references, original_candidate):
+    distance = min(
+        normalized_edit_distance(candidate, reference) for reference in references
+    )
+    length_change = abs(len(candidate) - len(original_candidate)) / max(
+        len(original_candidate), 1
+    )
+    return distance - min(length_change * 0.08, 0.16)
+
+
+def pronounce_suggested_faeric(word):
+    """Mark every generated Faeric vowel as long in its displayed pronunciation."""
+    pronunciation = "".join(
+        character + "ː" if character.casefold() in "aeiou" else character
+        for character in word
+    )
+    return normalize_pronunciation_text(pronunciation)
+
+
+def faeric_form_from_donor_word(english_word, donor_words):
+    """Choose the most distinct donor word, then score vowel and letter changes."""
+    base_words = []
+    for donor in donor_words:
+        word = orthographic_key(donor["word"])
+        if word and word not in {orthographic_key(english_word), *base_words}:
+            base_words.append(word)
+    if not base_words:
+        return None
+
+    selected = max(
+        donor_words,
+        key=lambda donor: normalized_edit_distance(english_word, donor["word"]),
+    )
+    selected_word = orthographic_key(selected["word"])
+    references = list(dict.fromkeys([orthographic_key(english_word), *base_words]))
+    vowels = set("aeiou")
+    candidates = {
+        selected_word,
+        "".join(character for character in selected_word if character not in vowels),
+        "".join("'" if character in vowels else character for character in selected_word),
+    }
+    candidates = {candidate for candidate in candidates if candidate}
+    original_candidate = selected_word
+    best = max(
+        candidates,
+        key=lambda candidate: distinctness_score(candidate, references, original_candidate),
+    )
+    best_score = distinctness_score(best, references, original_candidate)
+    for _ in range(2):
+        neighbors = faeric_edit_neighbors(best)
+        if not neighbors:
+            break
+        improved = max(
+            neighbors,
+            key=lambda candidate: distinctness_score(
+                candidate, references, original_candidate
+            ),
+        )
+        improved_score = distinctness_score(
+            improved, references, original_candidate
+        )
+        if improved_score <= best_score:
+            break
+        best, best_score = improved, improved_score
+
+    return {
+        "english": english_word,
+        "faeric": best,
+        "pronunciation": pronounce_suggested_faeric(best),
+        "source_language": selected["language"],
+        "source_word": selected["word"],
+        "alternatives": donor_words,
+    }
+
+
+def suggest_faeric_words(db, unknown_words):
+    suggestions = []
+    for word in unknown_words:
+        donor_words = donor_translations_for_word(db, word)
+        suggestion = faeric_form_from_donor_word(word, donor_words)
+        if suggestion:
+            suggestions.append(suggestion)
+    return suggestions
+
+
+@app.template_filter("pronunciation_case")
+def pronunciation_case(value):
+    return normalize_pronunciation_text(value or "")
+
+
 def pronunciation_for_word(entry, fallback):
     if len(entry["faeric"]) == 1:
         return entry["pronunciation"] or "[rune name not set]"
@@ -1001,6 +1237,7 @@ def translate_text(text, direction, entries, rules, conjugations):
                 pronunciation_pieces.append(result_pronunciation or result)
 
     pronunciation = "".join(pronunciation_pieces) if forward else ""
+    pronunciation = normalize_pronunciation_text(pronunciation)
     return "".join(translated), list(dict.fromkeys(unknown)), pronunciation
 
 
@@ -1036,13 +1273,22 @@ def translate():
     result = None
     pronunciation = None
     unknown_words = []
+    suggestions = []
     message = None
     original = ""
     direction = "en_to_fae"
 
     if request.method == "POST":
-        original = request.form.get("text", "").strip()
-        direction = request.form.get("direction", "en_to_fae")
+        action = request.form.get("action", "")
+        original = (
+            request.form.get("source_text", "").strip()
+            if action == "accept_suggestion"
+            else request.form.get("text", "").strip()
+        )
+        direction = (
+            "en_to_fae" if action == "accept_suggestion"
+            else request.form.get("direction", "en_to_fae")
+        )
         if direction not in {"en_to_fae", "fae_to_en"}:
             direction = "en_to_fae"
         if not original:
@@ -1050,6 +1296,36 @@ def translate():
         elif len(original) > MAX_TEXT_LENGTH:
             message = f"Keep phrases to {MAX_TEXT_LENGTH} characters or fewer."
         else:
+            if action == "accept_suggestion":
+                english = request.form.get("suggestion_english", "").strip()
+                faeric = request.form.get("suggestion_faeric", "").strip()
+                source_language = request.form.get("suggestion_source_language", "").strip()
+                if not english or not faeric or max(len(english), len(faeric)) > 120:
+                    message = "Enter a Faeric word of 120 characters or fewer."
+                else:
+                    before = db.total_changes
+                    db.execute(
+                        """INSERT OR IGNORE INTO lexicon_entries
+                           (english, faeric, english_norm, faeric_norm,
+                            part_of_speech, notes, pronunciation)
+                           VALUES (?, ?, ?, ?, '', ?, ?)""",
+                        (
+                            english, faeric, normalize_english(english),
+                            normalize_faeric(faeric),
+                            f"Accepted algorithmic suggestion based on {source_language}",
+                            pronounce_suggested_faeric(faeric),
+                        ),
+                    )
+                    if db.total_changes > before:
+                        db.execute(
+                            "UPDATE app_metadata SET value = "
+                            "CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
+                            "WHERE key = 'lexicon_entry_count'"
+                        )
+                        message = f"Added “{english}” to the dictionary."
+                    else:
+                        message = f"That Faeric form for “{english}” is already in the dictionary."
+
             translation_input = (
                 rewrite_english_possessives(original)
                 if direction == "en_to_fae" else original
@@ -1072,6 +1348,8 @@ def translate():
             result, unknown_words, pronunciation = translate_text(
                 translation_input, direction, entries, rules, conjugations
             )
+            if direction == "en_to_fae" and unknown_words:
+                suggestions = suggest_faeric_words(db, unknown_words)
             source, target = ("en", "fae") if direction == "en_to_fae" else ("fae", "en")
             db.execute(
                 "INSERT INTO translation_history "
@@ -1089,6 +1367,7 @@ def translate():
         result=result,
         pronunciation=pronunciation,
         unknown_words=unknown_words,
+        suggestions=suggestions,
         message=message,
         original=original,
         direction=direction,
