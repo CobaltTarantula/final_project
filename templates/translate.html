@@ -22,7 +22,8 @@
         <div id="translation-content">
           {% if result is not none %}
             <p class="translation-result {% if direction == 'en_to_fae' %}faeric-text{% endif %}">{{ result }}</p>
-            {% if direction == 'en_to_fae' and pronunciation %}<p class="pronunciation-result"><span class="field-label">Pronunciation / Latin transliteration</span><span>{{ pronunciation }}</span></p>{% endif %}
+            {% if direction == 'en_to_fae' and pronunciation %}<p class="pronunciation-result"><span class="field-label">Pronunciation</span><span>{{ pronunciation }}</span></p>{% endif %}
+            {% if direction == 'en_to_fae' and transliteration is not none %}<p class="pronunciation-result"><span class="field-label">English transliteration</span><code>{{ transliteration|lower }}</code></p>{% endif %}
             {% if unknown_words %}<p class="unknown-note">Not found in lexicon: {{ unknown_words | join(", ") }}</p>{% else %}<p class="field-hint">All words matched your lexicon or rules.</p>{% endif %}
           {% else %}
             <p class="placeholder-result">Your translation will appear here.</p>
@@ -81,7 +82,7 @@
     <div class="section-heading"><h2>Recent translations</h2><a href="{{ url_for('history') }}">View history</a></div>
     {% if recent %}
       {% for row in recent %}
-        <div class="recent-row"><span class="{% if row.source_language == 'fae' %}faeric-text{% endif %}">{{ row.original_text }}</span><span class="recent-result"><span class="{% if row.target_language == 'fae' %}faeric-text{% endif %}">{{ row.translated_text }}</span>{% if row.target_language == 'fae' and row.pronunciation_text %}<small>{{ row.pronunciation_text|pronunciation_case }}</small>{% endif %}</span><time>{{ row.created_at }}</time></div>
+        <div class="recent-row"><span class="{% if row.source_language == 'fae' %}faeric-text{% endif %}">{{ row.original_text }}</span><span class="recent-result"><span class="{% if row.target_language == 'fae' %}faeric-text{% endif %}">{{ row.translated_text }}</span>{% if row.target_language == 'fae' and row.pronunciation_text %}<small>Pronunciation: {{ row.pronunciation_text|pronunciation_case }}</small><small>English transliteration: <code>{{ row.translated_text|lower }}</code></small>{% endif %}</span><time>{{ row.created_at }}</time></div>
       {% endfor %}
     {% else %}<p class="empty-state">Your saved translations will show up here.</p>{% endif %}
   </section>
@@ -124,19 +125,19 @@
         if (typeof dialog.showModal === "function") dialog.showModal();
         else dialog.setAttribute("open", "");
 
+        const runePronunciations = {{ rune_pronunciations|tojson }};
+        const runeNames = {{ rune_names|tojson }};
         dialog.querySelectorAll(".suggestion-accept-form").forEach((form) => {
           const faericInput = form.querySelector('[name="suggestion_faeric"]');
           const pronunciation = form.querySelector(".suggestion-pronunciation");
           const refreshPronunciation = () => {
-            const marked = [...faericInput.value.toLowerCase()].map((character) =>
-              "aeiou".includes(character) ? `${character}ː` : character
-            ).join("");
-            const firstLetter = marked.search(/[a-z]/i);
-            const sentenceCase = firstLetter < 0
-              ? marked
-              : marked.slice(0, firstLetter) + marked[firstLetter].toUpperCase()
-                + marked.slice(firstLetter + 1);
-            pronunciation.textContent = `Pronunciation: ${sentenceCase}`;
+            faericInput.value = faericInput.value.replace(/[roalh]/g, (rune) => rune.toUpperCase());
+            const generated = faericInput.value.split(/(\s+)/).map((part) => {
+              if (!part || /^\s+$/.test(part)) return part;
+              if (part.length === 1 && runeNames[part]) return runeNames[part];
+              return `/${[...part].map((rune) => runePronunciations[rune] || rune).join("")}/`;
+            }).join("");
+            pronunciation.textContent = `Pronunciation: ${generated}`;
           };
           faericInput.addEventListener("input", refreshPronunciation);
         });

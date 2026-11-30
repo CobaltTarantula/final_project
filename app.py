@@ -129,13 +129,6 @@ SOURCE_CONJUGATIONS = [
 ]
 # In compounds/affixes, a rune contributes its phonetic sound. A standalone
 # rune used as a word instead uses that rune's name from its lexicon entry.
-RUNE_PRONUNCIATIONS = {
-    "t": "t", "d": "d", "f": "f", "v": "v", "i": "e͡ɪ", "e": "iː",
-    "w": "w", "W": "w", "R": "ɹ", "A": "a͡ɪ", "L": "l", "s": "s", "Z": "z",
-    "p": "p", "B": "b", "k": "k", "K": "k", "G": "g", "H": "h",
-    "j": "d͡ʒ", "J": "d͡ʒ", "n": "n", "m": "m", "u": "u",
-    "O": "o͡ʊ", "y": "j",
-}
 RUNE_REFERENCE = [
     {"rune": "t", "name": "Trye", "meaning": "Light, life, joy", "english": "t in top", "ipa": "/t/"},
     {"rune": "d", "name": "Drye", "meaning": "Sun", "english": "d in dog", "ipa": "/d/"},
@@ -161,10 +154,16 @@ RUNE_REFERENCE = [
     {"rune": "J", "name": "Zhu", "meaning": "From, of", "english": "j in jam", "ipa": "/d͡ʒ/"},
     {"rune": "n", "name": "Nur", "meaning": "Or", "english": "n in no", "ipa": "/n/"},
     {"rune": "m", "name": "Mur", "meaning": "Nor", "english": "m in moon", "ipa": "/m/"},
-    {"rune": "u", "name": "Urd", "meaning": "So", "english": "oo in food", "ipa": "/u/"},
+    {"rune": "u", "name": "Urd", "meaning": "So", "english": "oo in food", "ipa": "/uː/"},
     {"rune": "O", "name": "Ord", "meaning": "But", "english": "o in go", "ipa": "/o͡ʊ/"},
     {"rune": "y", "name": "Yere", "meaning": "For", "english": "y in yes", "ipa": "/j/"},
 ]
+# Keep the rune reference as the single source for rune names and phonemes.
+RUNE_NAMES = {item["rune"]: item["name"] for item in RUNE_REFERENCE}
+RUNE_PRONUNCIATIONS = {
+    item["rune"]: item["ipa"].strip("/") for item in RUNE_REFERENCE
+}
+RUNE_PRONUNCIATIONS["'"] = "ʔ"
 IRREGULAR_PAST_FORMS = {"hold": "held", "have": "had"}
 ADJECTIVE_DEGREE_SUFFIXES = (
     ("superlative", "est", "ros"),
@@ -224,9 +223,17 @@ def normalize_english(value):
     return unicodedata.normalize("NFC", value).casefold()
 
 
+FAERIC_RUNE_KEY_CASES = str.maketrans("roalh", "ROALH")
+
+
+def canonicalize_faeric_spelling(value):
+    """Use the documented uppercase rune keys for r, o, a, l, and h."""
+    return unicodedata.normalize("NFC", value.translate(FAERIC_RUNE_KEY_CASES))
+
+
 def normalize_faeric(value):
-    # Upper/lowercase Latin keys select different glyphs in the supplied rune font.
-    return unicodedata.normalize("NFC", value)
+    # These five lowercase spellings are aliases for their documented rune keys.
+    return canonicalize_faeric_spelling(value)
 
 
 def connect_db():
@@ -361,7 +368,7 @@ def initialize_db():
     normalization_version = db.execute(
         "SELECT value FROM app_metadata WHERE key = 'lexicon_normalization_version'"
     ).fetchone()
-    if normalization_version is None or normalization_version["value"] != "2":
+    if normalization_version is None or normalization_version["value"] != "3":
         last_id = 0
         while True:
             batch = db.execute(
@@ -372,22 +379,29 @@ def initialize_db():
             if not batch:
                 break
             db.executemany(
-                "UPDATE lexicon_entries SET english_norm = ?, faeric_norm = ? WHERE id = ?",
+                "UPDATE lexicon_entries SET faeric = ?, english_norm = ?, faeric_norm = ?, "
+                "pronunciation = ? WHERE id = ?",
                 [
-                    (normalize_english(row["english"]), normalize_faeric(row["faeric"]), row["id"])
+                    (
+                        canonicalize_faeric_spelling(row["faeric"]),
+                        normalize_english(row["english"]),
+                        normalize_faeric(row["faeric"]),
+                        pronunciation_for_faeric(row["faeric"]),
+                        row["id"],
+                    )
                     for row in batch
                 ],
             )
             last_id = batch[-1]["id"]
         db.execute(
             "INSERT OR REPLACE INTO app_metadata(key, value) "
-            "VALUES ('lexicon_normalization_version', '2')"
+            "VALUES ('lexicon_normalization_version', '3')"
         )
     # Update the original source entry in databases initialized before the user
     # changed the Faeric form for "no" from ni / Nai to Mai.
     db.execute(
         """UPDATE lexicon_entries
-           SET faeric = 'Mai', faeric_norm = 'Mai', pronunciation = 'Mai', notes = ''
+           SET faeric = 'MAi', faeric_norm = 'MAi', pronunciation = 'MAi', notes = ''
            WHERE english_norm = 'no' AND faeric_norm = 'ni'
              AND part_of_speech = 'answer'"""
     )
@@ -427,6 +441,19 @@ def initialize_db():
         if column not in rule_columns:
             db.execute(f"ALTER TABLE language_rules ADD COLUMN {column} {declaration}")
 
+    for rule in db.execute(
+        "SELECT id, target_suffix, prefix, suffix FROM language_rules"
+    ).fetchall():
+        canonical_values = tuple(
+            canonicalize_faeric_spelling(rule[column])
+            for column in ("target_suffix", "prefix", "suffix")
+        )
+        if canonical_values != tuple(rule[column] for column in ("target_suffix", "prefix", "suffix")):
+            db.execute(
+                "UPDATE language_rules SET target_suffix = ?, prefix = ?, suffix = ? WHERE id = ?",
+                (*canonical_values, rule["id"]),
+            )
+
     history_columns = {row["name"] for row in db.execute("PRAGMA table_info(translation_history)")}
     if "pronunciation_text" not in history_columns:
         db.execute(
@@ -447,7 +474,11 @@ def initialize_db():
            (english, faeric, english_norm, faeric_norm, part_of_speech, notes, pronunciation)
            VALUES (?, ?, ?, ?, ?, ?, ?)""",
         [
-            (english, faeric, normalize_english(english), normalize_faeric(faeric), pos, notes, pronunciation)
+            (
+                english, canonicalize_faeric_spelling(faeric),
+                normalize_english(english), normalize_faeric(faeric), pos, notes,
+                pronunciation_for_faeric(faeric)
+            )
             for english, faeric, pos, pronunciation, notes in SOURCE_LEXICON
         ],
     )
@@ -702,16 +733,29 @@ def preferred_pronoun(rows, direction):
 
 
 def pronunciation_for_affix(value):
+    value = canonicalize_faeric_spelling(value)
     return "".join(RUNE_PRONUNCIATIONS.get(char) or char for char in value)
 
 
+def pronunciation_for_faeric(value):
+    """Derive IPA from Faeric rune keys; standalone rune words use rune names."""
+    value = canonicalize_faeric_spelling(value or "")
+    output = []
+    for part in re.split(r"(\s+)", value):
+        if not part:
+            continue
+        if part.isspace():
+            output.append(part)
+        elif len(part) == 1 and part in RUNE_NAMES:
+            output.append(RUNE_NAMES[part])
+        else:
+            output.append("/" + pronunciation_for_affix(part) + "/")
+    return "".join(output)
+
+
 def normalize_pronunciation_text(value):
-    """Use sentence case for the pronunciation displayed beneath Faeric text."""
-    lowered = value.lower()
-    for index, character in enumerate(lowered):
-        if character.isalpha():
-            return lowered[:index] + character.upper() + lowered[index + 1:]
-    return lowered
+    """Preserve IPA symbols and rune names as authored by the pronunciation rules."""
+    return value
 
 
 def fetch_mymemory_translation(word, language):
@@ -846,12 +890,8 @@ def distinctness_score(candidate, references, original_candidate):
 
 
 def pronounce_suggested_faeric(word):
-    """Mark every generated Faeric vowel as long in its displayed pronunciation."""
-    pronunciation = "".join(
-        character + "ː" if character.casefold() in "aeiou" else character
-        for character in word
-    )
-    return normalize_pronunciation_text(pronunciation)
+    """Return the rune-based pronunciation for a generated Faeric spelling."""
+    return pronunciation_for_faeric(word)
 
 
 def faeric_form_from_donor_word(english_word, donor_words):
@@ -926,15 +966,11 @@ def pronunciation_case(value):
 
 
 def pronunciation_for_word(entry, fallback):
-    if len(entry["faeric"]) == 1:
-        return entry["pronunciation"] or "[rune name not set]"
-    return entry["pronunciation"] or pronunciation_for_affix(entry["faeric"]) or fallback
+    return pronunciation_for_faeric(entry["faeric"]) or fallback
 
 
 def pronunciation_for_component(entry):
-    if len(entry["faeric"]) == 1:
-        return pronunciation_for_affix(entry["faeric"])
-    return entry["pronunciation"] or entry["faeric"]
+    return pronunciation_for_affix(entry["faeric"])
 
 
 def cache_english_verb_forms(db, text, entries, conjugations):
@@ -953,7 +989,9 @@ def cache_english_verb_forms(db, text, entries, conjugations):
         rule = rules_by_tense.get(tense)
         if rule is None or not (rule["prefix"] or rule["suffix"]):
             return
-        faeric_form = rule["prefix"] + verb["faeric"] + rule["suffix"]
+        faeric_form = canonicalize_faeric_spelling(
+            rule["prefix"] + verb["faeric"] + rule["suffix"]
+        )
         english_norm = normalize_english(english_form)
         faeric_norm = normalize_faeric(faeric_form)
         if english_norm in words:
@@ -1074,7 +1112,7 @@ def translate_text(text, direction, entries, rules, conjugations):
                         if conjugation is not None:
                             pronoun_entry = preferred_entry(pronouns, direction)
                             faeric_pronoun = pronoun_entry["faeric"]
-                            form = (
+                            form = canonicalize_faeric_spelling(
                                 conjugation["prefix"]
                                 + faeric_pronoun
                                 + verb["faeric"]
@@ -1190,7 +1228,7 @@ def translate_text(text, direction, entries, rules, conjugations):
                 if adjective_rows:
                     chosen = preferred_entry(adjective_rows, direction)
                     target_suffix = target_suffixes[degree]
-                    result = chosen[target_key] + target_suffix
+                    result = canonicalize_faeric_spelling(chosen[target_key] + target_suffix)
                     result_pronunciation = (
                         pronunciation_for_component(chosen)
                         + pronunciation_for_affix(target_suffix)
@@ -1219,7 +1257,10 @@ def translate_text(text, direction, entries, rules, conjugations):
                     if stem_rows:
                         chosen = preferred_entry(stem_rows, direction)
                         stem_translation = chosen[target_key]
-                        result = stem_translation + out_suffix
+                        result = (
+                            canonicalize_faeric_spelling(stem_translation + out_suffix)
+                            if forward else stem_translation + out_suffix
+                        )
                         if forward:
                             pronunciation_parts = [pronunciation_for_component(chosen)]
                             if out_suffix:
@@ -1272,6 +1313,7 @@ def translate():
     db = get_db()
     result = None
     pronunciation = None
+    transliteration = None
     unknown_words = []
     suggestions = []
     message = None
@@ -1298,7 +1340,9 @@ def translate():
         else:
             if action == "accept_suggestion":
                 english = request.form.get("suggestion_english", "").strip()
-                faeric = request.form.get("suggestion_faeric", "").strip()
+                faeric = canonicalize_faeric_spelling(
+                    request.form.get("suggestion_faeric", "").strip()
+                )
                 source_language = request.form.get("suggestion_source_language", "").strip()
                 if not english or not faeric or max(len(english), len(faeric)) > 120:
                     message = "Enter a Faeric word of 120 characters or fewer."
@@ -1348,6 +1392,8 @@ def translate():
             result, unknown_words, pronunciation = translate_text(
                 translation_input, direction, entries, rules, conjugations
             )
+            if direction == "en_to_fae":
+                transliteration = result
             if direction == "en_to_fae" and unknown_words:
                 suggestions = suggest_faeric_words(db, unknown_words)
             source, target = ("en", "fae") if direction == "en_to_fae" else ("fae", "en")
@@ -1362,10 +1408,24 @@ def translate():
     recent = db.execute(
         "SELECT * FROM translation_history ORDER BY id DESC LIMIT 4"
     ).fetchall()
+    recent = [
+        {
+            **dict(row),
+            "pronunciation_text": (
+                pronunciation_for_faeric(row["translated_text"])
+                if row["target_language"] == "fae" and not row["unknown_words"]
+                else row["pronunciation_text"]
+            ),
+        }
+        for row in recent
+    ]
     return render_template(
         "translate.html",
         result=result,
         pronunciation=pronunciation,
+        transliteration=transliteration,
+        rune_pronunciations=RUNE_PRONUNCIATIONS,
+        rune_names=RUNE_NAMES,
         unknown_words=unknown_words,
         suggestions=suggestions,
         message=message,
@@ -1382,15 +1442,15 @@ def dictionary():
     message = None
     if request.method == "POST":
         english = request.form.get("english", "").strip()
-        faeric = request.form.get("faeric", "").strip()
-        pronunciation = request.form.get("pronunciation", "").strip()
+        faeric = canonicalize_faeric_spelling(request.form.get("faeric", "").strip())
         part_of_speech = request.form.get("part_of_speech", "").strip()
         notes = request.form.get("notes", "").strip()
         if not english or not faeric:
             message = "Enter both the English and Faeric word."
-        elif max(map(len, (english, faeric, pronunciation, part_of_speech, notes))) > 120:
+        elif max(map(len, (english, faeric, part_of_speech, notes))) > 120:
             message = "Keep each field to 120 characters or fewer."
         else:
+            pronunciation = pronunciation_for_faeric(faeric)
             try:
                 db.execute(
                     "INSERT INTO lexicon_entries "
@@ -1434,6 +1494,10 @@ def dictionary():
         "ORDER BY english_norm, id LIMIT ? OFFSET ?",
         [*parameters, LEXICON_PAGE_SIZE, (page - 1) * LEXICON_PAGE_SIZE],
     ).fetchall()
+    entries = [
+        {**dict(entry), "pronunciation": pronunciation_for_faeric(entry["faeric"])}
+        for entry in entries
+    ]
     if request.args.get("saved"):
         message = "Word added to your lexicon."
     if request.args.get("deleted"):
@@ -1464,17 +1528,20 @@ def edit_entry(entry_id):
         abort(404)
 
     entry = dict(stored_entry)
+    entry["pronunciation"] = pronunciation_for_faeric(entry["faeric"])
     message = None
     page = request.values.get("page", default=1, type=int) or 1
     page = max(1, page)
     search = request.values.get("q", "").strip()[:120]
     if request.method == "POST":
-        for field in ("english", "faeric", "pronunciation", "part_of_speech", "notes"):
+        for field in ("english", "faeric", "part_of_speech", "notes"):
             entry[field] = request.form.get(field, "").strip()
+        entry["faeric"] = canonicalize_faeric_spelling(entry["faeric"])
+        entry["pronunciation"] = pronunciation_for_faeric(entry["faeric"])
         if not entry["english"] or not entry["faeric"]:
             message = "Enter both the English and Faeric word."
         elif max(len(entry[field]) for field in (
-            "english", "faeric", "pronunciation", "part_of_speech", "notes"
+            "english", "faeric", "part_of_speech", "notes"
         )) > 120:
             message = "Keep each field to 120 characters or fewer."
         else:
@@ -1531,11 +1598,11 @@ def import_dictionary():
                 for key, value in source_row.items()
             }
             english = row.get("english", "")
-            faeric = row.get("faeric", "")
-            pronunciation = row.get("pronunciation", "")
+            faeric = canonicalize_faeric_spelling(row.get("faeric", ""))
+            pronunciation = pronunciation_for_faeric(faeric)
             part_of_speech = row.get("part_of_speech", "")
             notes = row.get("notes", "")
-            values = (english, faeric, pronunciation, part_of_speech, notes)
+            values = (english, faeric, part_of_speech, notes)
             if not english or not faeric or max(map(len, values)) > 120:
                 invalid += 1
                 continue
@@ -1613,7 +1680,9 @@ def rules():
     if request.method == "POST":
         name = request.form.get("name", "").strip()
         source_suffix = request.form.get("source_suffix", "").strip()
-        target_suffix = request.form.get("target_suffix", "").strip()
+        target_suffix = canonicalize_faeric_spelling(
+            request.form.get("target_suffix", "").strip()
+        )
         description = request.form.get("description", "").strip()
         if not name or not source_suffix or not target_suffix:
             message = "Enter a name and both suffixes."
@@ -1663,6 +1732,17 @@ def history():
            JOIN languages AS target ON target.code = h.target_language
            ORDER BY h.id DESC LIMIT 100"""
     ).fetchall()
+    rows = [
+        {
+            **dict(row),
+            "pronunciation_text": (
+                pronunciation_for_faeric(row["translated_text"])
+                if row["target_language"] == "fae" and not row["unknown_words"]
+                else row["pronunciation_text"]
+            ),
+        }
+        for row in rows
+    ]
     return render_template("history.html", rows=rows, **page_data())
 
 
