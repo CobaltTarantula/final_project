@@ -12,7 +12,7 @@
 }
 @font-face {
   font-family: "Faeric Runes";
-  src: url("/static/fonts/fae-runes-v-3.otf") format("opentype");
+  src: url("/static/fonts/fae-runes-v-3.ttf") format("truetype");
   font-display: swap;
 }
 * { box-sizing: border-box; }

@@ -12,7 +12,7 @@
         {% for rune in runes %}
           <tr>
             <td class="rune-glyph faeric-text" aria-label="Rune {{ rune.rune }}">{{ rune.rune }}</td>
-            <td><code>{{ rune.rune|lower }}</code></td>
+            <td><code>{% if rune.meaning in ["Rain", "Stone", "Moon"] %}{{ rune.rune }}{% else %}{{ rune.rune|lower }}{% endif %}</code></td>
             <td>{{ rune.name }}</td>
             <td>{{ rune.meaning }}</td>
             <td>{{ rune.english }}</td>
