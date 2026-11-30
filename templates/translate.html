@@ -43,7 +43,7 @@
         </div>
         <button class="text-button suggestion-close" type="button" aria-label="Close suggestions">×</button>
       </div>
-      <p class="suggestion-source-note">Word-level translation candidates come from the free MyMemory service. The unknown words are sent online to look up Spanish, French, and Latin equivalents.</p>
+      {% if uses_online_suggestions %}<p class="suggestion-source-note">Word-level translation candidates come from the free MyMemory service. Unknown words that are not recognized as verb conjugations are sent online to look up Spanish, French, and Latin equivalents.</p>{% else %}<p class="suggestion-source-note">These forms were generated from existing Faeric verbs and the language's conjugation rules. They were not looked up in external reference languages.</p>{% endif %}
       <div class="suggestion-list">
         {% for suggestion in suggestions %}
           <article class="suggestion-card">

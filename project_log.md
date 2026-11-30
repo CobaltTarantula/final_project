@@ -30,4 +30,5 @@
 | 11/29/26 | pronunciation of translated words updated, dictionary now auto-creates pronunciation based on runes, transliteration formatting fixed | 0.5 |
 | 11/30/26 | Presentation in class | 0.25 |
 | 11/30/26 | Clarify runes, update font with corrected "r" and "R" | 0.25 |
-| **Total** |   | **16.50** |
+| 11/30/26 | Tense conjugation configured to suggest translation if not in lexicon | 0.25 |
+| **Total** |   | **16.75** |

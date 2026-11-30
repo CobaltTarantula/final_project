@@ -504,6 +504,28 @@ def initialize_db():
             "WHERE key = 'lexicon_entry_count'",
             (new_source_entries,),
         )
+
+    verb_suggestion_version = db.execute(
+        "SELECT value FROM app_metadata WHERE key = 'verb_suggestion_version'"
+    ).fetchone()
+    if verb_suggestion_version is None:
+        removed_generated_forms = db.execute(
+            """DELETE FROM lexicon_entries
+               WHERE part_of_speech = 'verb form'
+                 AND (notes LIKE 'Generated past form of %'
+                      OR notes LIKE 'Generated future form of %')"""
+        ).rowcount
+        if removed_generated_forms:
+            db.execute(
+                "UPDATE app_metadata SET value = "
+                "CAST(MAX(0, CAST(value AS INTEGER) - ?) AS TEXT) "
+                "WHERE key = 'lexicon_entry_count'",
+                (removed_generated_forms,),
+            )
+        db.execute(
+            "INSERT OR REPLACE INTO app_metadata(key, value) "
+            "VALUES ('verb_suggestion_version', '1')"
+        )
     db.commit()
     db.close()
 
@@ -973,58 +995,44 @@ def pronunciation_for_component(entry):
     return pronunciation_for_affix(entry["faeric"])
 
 
-def cache_english_verb_forms(db, text, entries, conjugations):
-    """Create missing standalone past/future forms from dictionary verb lemmas."""
+def suggest_unadded_verb_forms(text, entries, conjugations):
+    """Suggest missing past/future forms derived from known Faeric verbs."""
     words = {}
     for row in entries:
         words.setdefault(row["english_norm"], []).append(row)
     verb_entries = [row for row in entries if row["part_of_speech"] == "verb"]
     if not verb_entries:
-        return entries
+        return [], set()
 
     rules_by_tense = {rule["tense"]: rule for rule in conjugations}
     raw_pieces = TOKEN_RE.findall(text)
+    suggestions = []
+    suggested_forms = set()
 
-    def cache_form(english_form, verb, tense):
+    def suggest_form(english_form, verb, tense):
         rule = rules_by_tense.get(tense)
         if rule is None or not (rule["prefix"] or rule["suffix"]):
+            return
+        english_norm = normalize_english(english_form)
+        if english_norm in words or english_norm in suggested_forms:
             return
         faeric_form = canonicalize_faeric_spelling(
             rule["prefix"] + verb["faeric"] + rule["suffix"]
         )
-        english_norm = normalize_english(english_form)
-        faeric_norm = normalize_faeric(faeric_form)
-        if english_norm in words:
-            return
+        suggestions.append({
+            "english": english_form,
+            "faeric": faeric_form,
+            "pronunciation": pronunciation_for_faeric(faeric_form),
+            "source_language": f"Faeric {tense} conjugation",
+            "source_word": f"{verb['english']} → {verb['faeric']}",
+            "source_lemma": verb["english"],
+            "suggestion_type": "verb_conjugation",
+            "tense": tense,
+            "alternatives": [],
+        })
+        suggested_forms.add(english_norm)
 
-        pronunciation = (
-            pronunciation_for_affix(rule["prefix"])
-            + pronunciation_for_component(verb)
-            + pronunciation_for_affix(rule["suffix"])
-        ).lower()
-        before = db.total_changes
-        db.execute(
-            """INSERT OR IGNORE INTO lexicon_entries
-               (english, faeric, english_norm, faeric_norm, part_of_speech, notes, pronunciation)
-               VALUES (?, ?, ?, ?, 'verb form', ?, ?)""",
-            (
-                english_form, faeric_form, english_norm, faeric_norm,
-                f"Generated {tense} form of {verb['english']}", pronunciation,
-            ),
-        )
-        if db.total_changes > before:
-            db.execute(
-                "UPDATE app_metadata SET value = "
-                "CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
-                "WHERE key = 'lexicon_entry_count'"
-            )
-        generated = db.execute(
-            "SELECT * FROM lexicon_entries WHERE english_norm = ? AND faeric_norm = ?",
-            (english_norm, faeric_norm),
-        ).fetchone()
-        if generated is not None:
-            entries.append(generated)
-            words.setdefault(english_norm, []).append(generated)
+    suppress_external_words = set()
 
     for index, piece in enumerate(raw_pieces):
         if not piece.isalnum():
@@ -1033,7 +1041,9 @@ def cache_english_verb_forms(db, text, entries, conjugations):
         if normalized not in words:
             verb, tense = find_english_verb(piece, verb_entries, allow_past=True)
             if verb is not None and tense == "past":
-                cache_form(piece, verb, "past")
+                suggest_form(piece, verb, "past")
+                if normalized in suggested_forms:
+                    suppress_external_words.add(normalized)
 
         if normalized != "will":
             continue
@@ -1047,9 +1057,12 @@ def cache_english_verb_forms(db, text, entries, conjugations):
             continue
         verb, _ = find_english_verb(raw_pieces[next_index], verb_entries)
         if verb is not None:
-            cache_form(english_form, verb, "future")
+            before_count = len(suggestions)
+            suggest_form(english_form, verb, "future")
+            if len(suggestions) > before_count or normalize_english(english_form) in suggested_forms:
+                suppress_external_words.add(normalized)
 
-    return entries
+    return suggestions, suppress_external_words
 
 
 def translate_text(text, direction, entries, rules, conjugations):
@@ -1316,6 +1329,7 @@ def translate():
     transliteration = None
     unknown_words = []
     suggestions = []
+    uses_online_suggestions = False
     message = None
     original = ""
     direction = "en_to_fae"
@@ -1385,17 +1399,26 @@ def translate():
             entries = lookup_entries_for_translation(
                 db, translation_input, direction, rules, conjugations
             )
+            conjugation_suggestions = []
+            conjugation_unknowns = set()
             if direction == "en_to_fae":
-                entries = cache_english_verb_forms(
-                    db, translation_input, entries, conjugations
+                conjugation_suggestions, conjugation_unknowns = suggest_unadded_verb_forms(
+                    translation_input, entries, conjugations
                 )
             result, unknown_words, pronunciation = translate_text(
                 translation_input, direction, entries, rules, conjugations
             )
             if direction == "en_to_fae":
                 transliteration = result
-            if direction == "en_to_fae" and unknown_words:
-                suggestions = suggest_faeric_words(db, unknown_words)
+            if direction == "en_to_fae":
+                suggestions.extend(conjugation_suggestions)
+                donor_unknowns = [
+                    word for word in unknown_words
+                    if normalize_english(word) not in conjugation_unknowns
+                ]
+                if donor_unknowns:
+                    uses_online_suggestions = True
+                    suggestions.extend(suggest_faeric_words(db, donor_unknowns))
             source, target = ("en", "fae") if direction == "en_to_fae" else ("fae", "en")
             db.execute(
                 "INSERT INTO translation_history "
@@ -1428,6 +1451,7 @@ def translate():
         rune_names=RUNE_NAMES,
         unknown_words=unknown_words,
         suggestions=suggestions,
+        uses_online_suggestions=uses_online_suggestions,
         message=message,
         original=original,
         direction=direction,
