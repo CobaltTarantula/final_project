@@ -28,4 +28,5 @@
 | 11/27/26 | updated lexicon with possessive rules | 0.5 |
 | 11/29/26 | sentence case of translation pronunciation text, demonstratives added to lexicon, suggested translation popup window implemented | 1.5 |
 | 11/29/26 | pronunciation of translated words updated, dictionary now auto-creates pronunciation based on runes, transliteration formatting fixed | 0.5 |
-| **Total** |   | **16.0** |
+| 11/30/26 | Presentation in class | 0.25 |
+| **Total** |   | **16.25** |
