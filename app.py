@@ -32,6 +32,9 @@ NON_POSSESSIVE_CONTRACTION_OWNERS = {
 MAX_TEXT_LENGTH = 500
 LEXICON_PAGE_SIZE = 50
 LEXICON_LOOKUP_BATCH_SIZE = 500
+DICTIONARY_FILTER_FIELDS = (
+    "english", "faeric", "pronunciation", "transliteration", "part_of_speech", "notes",
+)
 DONOR_LANGUAGES = (("es", "Spanish"), ("fr", "French"), ("la", "Latin"))
 MYMEMORY_TRANSLATION_URL = "https://api.mymemory.translated.net/get"
 MYMEMORY_TIMEOUT_SECONDS = 4
@@ -429,6 +432,18 @@ def initialize_db():
     db.execute(
         "CREATE INDEX IF NOT EXISTS idx_lexicon_pos_faeric "
         "ON lexicon_entries(part_of_speech, faeric_norm)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lexicon_pronunciation_nocase "
+        "ON lexicon_entries(pronunciation COLLATE NOCASE, id)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lexicon_pos_nocase "
+        "ON lexicon_entries(part_of_speech COLLATE NOCASE, id)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lexicon_notes_nocase "
+        "ON lexicon_entries(notes COLLATE NOCASE, id)"
     )
 
     rule_columns = {row["name"] for row in db.execute("PRAGMA table_info(language_rules)")}
@@ -1321,6 +1336,53 @@ def prefix_upper_bound(prefix):
     return None
 
 
+def dictionary_filters(source):
+    columns = source.getlist("filter_column")
+    values = source.getlist("filter_value")
+    filters = []
+    for index in range(max(len(columns), len(values))):
+        column = columns[index] if index < len(columns) else "all"
+        value = values[index].strip()[:120] if index < len(values) else ""
+        if column not in {"all", *DICTIONARY_FILTER_FIELDS}:
+            column = "all"
+        filters.append({"column": column, "value": value})
+
+    # Accept links and submitted forms from the earlier fixed-column filter UI.
+    if not filters:
+        for field in DICTIONARY_FILTER_FIELDS:
+            value = source.get(f"filter_{field}", "").strip()[:120]
+            if value:
+                filters.append({"column": field, "value": value})
+    return filters
+
+
+def dictionary_filter_query_params(filters):
+    return {
+        "filter_column": [item["column"] for item in filters],
+        "filter_value": [item["value"] for item in filters],
+    } if filters else {}
+
+
+def indexed_prefix_conditions(field, prefix, case_insensitive=False, pronunciation=False):
+    prefixes = [prefix]
+    if pronunciation and not prefix.startswith("/"):
+        prefixes.append("/" + prefix)
+
+    clauses = []
+    parameters = []
+    collation = " COLLATE NOCASE" if case_insensitive else ""
+    for field_prefix in dict.fromkeys(prefixes):
+        upper_bound = prefix_upper_bound(field_prefix)
+        lower_clause = f"{field}{collation} >= ?"
+        if upper_bound is not None:
+            clauses.append(f"({lower_clause} AND {field}{collation} < ?)")
+            parameters.extend((field_prefix, upper_bound))
+        else:
+            clauses.append(lower_clause)
+            parameters.append(field_prefix)
+    return clauses, parameters
+
+
 @app.route("/", methods=["GET", "POST"])
 def translate():
     db = get_db()
@@ -1487,26 +1549,70 @@ def dictionary():
                     "WHERE key = 'lexicon_entry_count'"
                 )
                 db.commit()
-                return redirect(url_for("dictionary", saved="1"))
+                return redirect(url_for(
+                    "dictionary", saved="1", q=request.form.get("q", "")[:120],
+                    column=request.form.get("column", "all"),
+                    page=request.form.get("page", 1),
+                    **dictionary_filter_query_params(dictionary_filters(request.form)),
+                ))
             except sqlite3.IntegrityError:
                 db.rollback()
                 message = "That exact English–Faeric pair is already in the lexicon."
 
-    search = request.args.get("q", "").strip()[:120]
-    page = request.args.get("page", default=1, type=int) or 1
+    filter_source = request.form if request.method == "POST" else request.args
+    search = filter_source.get("q", "").strip()[:120]
+    search_column = filter_source.get("column", "all")
+    filters = dictionary_filters(filter_source)
+    if search_column not in {
+        "all", "english", "faeric", "pronunciation", "transliteration",
+        "part_of_speech", "notes",
+    }:
+        search_column = "all"
+    page = filter_source.get("page", default=1, type=int) or 1
     page = max(1, page)
     where = ""
     parameters = []
+    conditions = []
+
+    def search_field_specs(column, value):
+        fields_by_column = {
+            "english": [("english_norm", normalize_english(value), False)],
+            "faeric": [("faeric_norm", normalize_faeric(value), False)],
+            "transliteration": [("faeric_norm", normalize_faeric(value), False)],
+            "pronunciation": [("pronunciation", value.casefold(), True)],
+            "part_of_speech": [("part_of_speech", value.casefold(), True)],
+            "notes": [("notes", value.casefold(), True)],
+            "all": [
+                ("english_norm", normalize_english(value), False),
+                ("faeric_norm", normalize_faeric(value), False),
+                ("pronunciation", value.casefold(), True),
+                ("part_of_speech", value.casefold(), True),
+                ("notes", value.casefold(), True),
+            ],
+        }
+        return fields_by_column[column]
+
+    def append_filter(value, column):
+        filter_clauses = []
+        for field, prefix, case_insensitive in search_field_specs(column, value):
+            clauses, values = indexed_prefix_conditions(
+                field, prefix, case_insensitive,
+                pronunciation=(field == "pronunciation"),
+            )
+            filter_clauses.extend(clauses)
+            parameters.extend(values)
+        conditions.append("(" + " OR ".join(filter_clauses) + ")")
+
     if search:
-        english_prefix = normalize_english(search)
-        faeric_prefix = normalize_faeric(search)
-        english_upper = prefix_upper_bound(english_prefix)
-        faeric_upper = prefix_upper_bound(faeric_prefix)
-        english_clause = "(english_norm >= ? AND english_norm < ?)" if english_upper else "english_norm >= ?"
-        faeric_clause = "(faeric_norm >= ? AND faeric_norm < ?)" if faeric_upper else "faeric_norm >= ?"
-        where = f"WHERE {english_clause} OR {faeric_clause}"
-        parameters.extend((english_prefix, english_upper) if english_upper else (english_prefix,))
-        parameters.extend((faeric_prefix, faeric_upper) if faeric_upper else (faeric_prefix,))
+        append_filter(search, search_column)
+    for filter_item in filters:
+        value = filter_item["value"]
+        if not value:
+            continue
+        append_filter(value, filter_item["column"])
+
+    if conditions:
+        where = "WHERE " + " AND ".join(conditions)
 
     total_entries = db.execute(
         f"SELECT COUNT(*) FROM lexicon_entries {where}", parameters
@@ -1538,7 +1644,11 @@ def dictionary():
         )
     return render_template(
         "dictionary.html", entries=entries, message=message, search=search,
-        page=page, page_count=page_count, total_entries=total_entries, **page_data()
+        search_column=search_column, page=page, page_count=page_count,
+        total_entries=total_entries, filters=filters,
+        filter_columns=[item["column"] for item in filters],
+        filter_values=[item["value"] for item in filters],
+        **page_data()
     )
 
 
@@ -1554,9 +1664,17 @@ def edit_entry(entry_id):
     entry = dict(stored_entry)
     entry["pronunciation"] = pronunciation_for_faeric(entry["faeric"])
     message = None
-    page = request.values.get("page", default=1, type=int) or 1
+    filter_source = request.form if request.method == "POST" else request.args
+    page = filter_source.get("page", default=1, type=int) or 1
     page = max(1, page)
-    search = request.values.get("q", "").strip()[:120]
+    search = filter_source.get("q", "").strip()[:120]
+    search_column = filter_source.get("column", "all")
+    filters = dictionary_filters(filter_source)
+    if search_column not in {
+        "all", "english", "faeric", "pronunciation", "transliteration",
+        "part_of_speech", "notes",
+    }:
+        search_column = "all"
     if request.method == "POST":
         for field in ("english", "faeric", "part_of_speech", "notes"):
             entry[field] = request.form.get(field, "").strip()
@@ -1582,7 +1700,11 @@ def edit_entry(entry_id):
                 )
                 db.commit()
                 return redirect(
-                    url_for("dictionary", updated="1", page=page, q=search)
+                    url_for(
+                        "dictionary", updated="1", page=page, q=search,
+                        column=search_column,
+                        **dictionary_filter_query_params(filters),
+                    )
                 )
             except sqlite3.IntegrityError:
                 db.rollback()
@@ -1590,6 +1712,9 @@ def edit_entry(entry_id):
 
     return render_template(
         "edit_entry.html", entry=entry, message=message, page=page, search=search,
+        search_column=search_column, filters=filters,
+        filter_columns=[item["column"] for item in filters],
+        filter_values=[item["value"] for item in filters],
         **page_data(),
     )
 
@@ -1598,14 +1723,26 @@ def edit_entry(entry_id):
 def import_dictionary():
     upload = request.files.get("file")
     if upload is None or not upload.filename:
-        return redirect(url_for("dictionary", import_error="Choose a CSV file."))
+        return redirect(url_for(
+            "dictionary", import_error="Choose a CSV file.",
+            q=request.form.get("q", "")[:120],
+            column=request.form.get("column", "all"),
+            page=request.form.get("page", 1),
+            **dictionary_filter_query_params(dictionary_filters(request.form)),
+        ))
 
     text_stream = io.TextIOWrapper(upload.stream, encoding="utf-8-sig", newline="")
     reader = csv.DictReader(text_stream)
     headers = {name.strip().casefold() for name in (reader.fieldnames or []) if name}
     if not {"english", "faeric"}.issubset(headers):
         return redirect(
-            url_for("dictionary", import_error="CSV needs English and Faeric columns.")
+            url_for(
+                "dictionary", import_error="CSV needs English and Faeric columns.",
+                q=request.form.get("q", "")[:120],
+                column=request.form.get("column", "all"),
+                page=request.form.get("page", 1),
+                **dictionary_filter_query_params(dictionary_filters(request.form)),
+            )
         )
 
     db = get_db()
@@ -1667,13 +1804,26 @@ def import_dictionary():
     except (csv.Error, UnicodeDecodeError):
         db.rollback()
         return redirect(
-            url_for("dictionary", import_error="Could not read the CSV. Save it as UTF-8 and try again.")
+            url_for(
+                "dictionary",
+                import_error="Could not read the CSV. Save it as UTF-8 and try again.",
+                q=request.form.get("q", "")[:120],
+                column=request.form.get("column", "all"),
+                page=request.form.get("page", 1),
+                **dictionary_filter_query_params(dictionary_filters(request.form)),
+            )
         )
     finally:
         text_stream.detach()
 
     return redirect(
-        url_for("dictionary", imported=imported, skipped=skipped, invalid=invalid)
+        url_for(
+            "dictionary", imported=imported, skipped=skipped, invalid=invalid,
+            q=request.form.get("q", "")[:120],
+            column=request.form.get("column", "all"),
+            page=request.form.get("page", 1),
+            **dictionary_filter_query_params(dictionary_filters(request.form)),
+        )
     )
 
 
@@ -1692,7 +1842,9 @@ def delete_entry(entry_id):
     return redirect(
         url_for(
             "dictionary", deleted="1", page=request.form.get("page", 1),
-            q=request.form.get("q", "")[:120]
+            q=request.form.get("q", "")[:120],
+            column=request.form.get("column", "all"),
+            **dictionary_filter_query_params(dictionary_filters(request.form)),
         )
     )
 

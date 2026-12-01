@@ -5,6 +5,10 @@
   <p class="subtitle">Add vocabulary pairs to the lexicon used by the translator.</p>
   {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
   <form method="post" class="entry-form">
+    <input type="hidden" name="q" value="{{ search }}">
+    <input type="hidden" name="column" value="{{ search_column }}">
+    <input type="hidden" name="page" value="{{ page }}">
+    {% for filter in filters %}<input type="hidden" name="filter_column" value="{{ filter.column }}"><input type="hidden" name="filter_value" value="{{ filter.value }}">{% endfor %}
     <label>English word or phrase<input name="english" maxlength="120" required></label>
     <label>Faeric word or phrase<input class="faeric-text" name="faeric" maxlength="120" required></label>
     <p class="field-hint">Pronunciation is generated from the Faeric runes. Lowercase r, o, a, l, and h are converted to the documented uppercase rune keys.</p>
@@ -14,26 +18,94 @@
   </form>
   <form method="post" action="{{ url_for('import_dictionary') }}" enctype="multipart/form-data" class="import-form">
     <label>Import a large lexicon from CSV<input type="file" name="file" accept=".csv,text/csv" required></label>
+    <input type="hidden" name="q" value="{{ search }}">
+    <input type="hidden" name="column" value="{{ search_column }}">
+    <input type="hidden" name="page" value="{{ page }}">
+    {% for filter in filters %}<input type="hidden" name="filter_column" value="{{ filter.column }}"><input type="hidden" name="filter_value" value="{{ filter.value }}">{% endfor %}
     <p class="field-hint">CSV columns: English, Faeric. Optional columns: part_of_speech, notes. Any pronunciation column is ignored because sounds are generated from the runes.</p>
     <button class="secondary-button" type="submit">Import CSV</button>
   </form>
   <section class="list-section">
     <div class="section-heading"><h2>Lexicon entries</h2><span>{{ total_entries }} matching terms · page {{ page }} of {{ page_count }}</span></div>
     <form method="get" class="dictionary-search">
-      <label for="dictionary-query">Find by English or Faeric prefix</label>
-      <input id="dictionary-query" name="q" value="{{ search }}" maxlength="120" placeholder="Search the dictionary">
+      <label for="dictionary-column">Search column</label>
+      <select id="dictionary-column" name="column">
+        <option value="all" {% if search_column == 'all' %}selected{% endif %}>Any column</option>
+        <option value="english" {% if search_column == 'english' %}selected{% endif %}>English</option>
+        <option value="faeric" {% if search_column == 'faeric' %}selected{% endif %}>Faeric</option>
+        <option value="pronunciation" {% if search_column == 'pronunciation' %}selected{% endif %}>Pronunciation</option>
+        <option value="transliteration" {% if search_column == 'transliteration' %}selected{% endif %}>English transliteration</option>
+        <option value="part_of_speech" {% if search_column == 'part_of_speech' %}selected{% endif %}>Part of speech</option>
+        <option value="notes" {% if search_column == 'notes' %}selected{% endif %}>Notes</option>
+      </select>
+      <label for="dictionary-query">Starts with</label>
+      <input id="dictionary-query" name="q" value="{{ search }}" maxlength="120" placeholder="Filter entries">
       <button class="secondary-button" type="submit">Search</button>
-      {% if search %}<a href="{{ url_for('dictionary') }}">Clear</a>{% endif %}
+      {% if search or search_column != 'all' or filters %}<a href="{{ url_for('dictionary') }}">Clear</a>{% endif %}
+      <div class="dictionary-additional-filters">
+        <p class="field-hint">Optional filters combine with the search above and with one another.</p>
+        <div class="dictionary-filter-list" id="dictionary-filter-list">
+          {% for filter in filters %}
+            <div class="dictionary-filter-row">
+              <label>Column<select name="filter_column">
+                <option value="all" {% if filter.column == 'all' %}selected{% endif %}>Any column</option>
+                <option value="english" {% if filter.column == 'english' %}selected{% endif %}>English</option>
+                <option value="faeric" {% if filter.column == 'faeric' %}selected{% endif %}>Faeric</option>
+                <option value="pronunciation" {% if filter.column == 'pronunciation' %}selected{% endif %}>Pronunciation</option>
+                <option value="transliteration" {% if filter.column == 'transliteration' %}selected{% endif %}>English transliteration</option>
+                <option value="part_of_speech" {% if filter.column == 'part_of_speech' %}selected{% endif %}>Part of speech</option>
+                <option value="notes" {% if filter.column == 'notes' %}selected{% endif %}>Notes</option>
+              </select></label>
+              <label>Starts with<input name="filter_value" value="{{ filter.value }}" maxlength="120" placeholder="Filter entries"></label>
+              <button class="text-button remove-filter" type="button">Remove</button>
+            </div>
+          {% endfor %}
+        </div>
+        <div class="dictionary-filter-actions">
+          <button class="secondary-button" id="add-dictionary-filter" type="button">Add filter</button>
+          <button class="secondary-button" type="submit">Apply filters</button>
+        </div>
+      </div>
     </form>
+    <template id="dictionary-filter-template">
+      <div class="dictionary-filter-row">
+        <label>Column<select name="filter_column">
+          <option value="all">Any column</option>
+          <option value="english">English</option>
+          <option value="faeric">Faeric</option>
+          <option value="pronunciation">Pronunciation</option>
+          <option value="transliteration">English transliteration</option>
+          <option value="part_of_speech">Part of speech</option>
+          <option value="notes">Notes</option>
+        </select></label>
+        <label>Starts with<input name="filter_value" maxlength="120" placeholder="Filter entries"></label>
+        <button class="text-button remove-filter" type="button">Remove</button>
+      </div>
+    </template>
     {% if entries %}
       <div class="table-wrap"><table><thead><tr><th>English</th><th>Faeric</th><th>Pronunciation</th><th>English transliteration</th><th>Part of speech</th><th>Notes</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>
-        {% for entry in entries %}<tr><td>{{ entry.english }}</td><td class="faeric-text">{{ entry.faeric }}</td><td>{{ entry.pronunciation }}</td><td><code>{{ entry.faeric|lower }}</code></td><td>{{ entry.part_of_speech or "—" }}</td><td>{{ entry.notes or "—" }}</td><td><div class="entry-actions"><a class="edit-link" href="{{ url_for('edit_entry', entry_id=entry.id, page=page, q=search) }}">Edit</a><form method="post" action="{{ url_for('delete_entry', entry_id=entry.id) }}"><input type="hidden" name="page" value="{{ page }}"><input type="hidden" name="q" value="{{ search }}"><button class="text-button" type="submit" aria-label="Delete {{ entry.english }} / {{ entry.faeric }}">Delete</button></form></div></td></tr>{% endfor %}
+        {% for entry in entries %}<tr><td>{{ entry.english }}</td><td class="faeric-text">{{ entry.faeric }}</td><td>{{ entry.pronunciation }}</td><td><code>{{ entry.faeric|lower }}</code></td><td>{{ entry.part_of_speech or "—" }}</td><td>{{ entry.notes or "—" }}</td><td><div class="entry-actions"><a class="edit-link" href="{{ url_for('edit_entry', entry_id=entry.id, page=page, q=search, column=search_column, filter_column=filter_columns, filter_value=filter_values) }}">Edit</a><form method="post" action="{{ url_for('delete_entry', entry_id=entry.id) }}"><input type="hidden" name="page" value="{{ page }}"><input type="hidden" name="q" value="{{ search }}"><input type="hidden" name="column" value="{{ search_column }}">{% for filter in filters %}<input type="hidden" name="filter_column" value="{{ filter.column }}"><input type="hidden" name="filter_value" value="{{ filter.value }}">{% endfor %}<button class="text-button" type="submit" aria-label="Delete {{ entry.english }} / {{ entry.faeric }}">Delete</button></form></div></td></tr>{% endfor %}
       </tbody></table></div>
       {% if page_count > 1 %}<nav class="pagination" aria-label="Dictionary pages">
-        {% if page > 1 %}<a href="{{ url_for('dictionary', q=search, page=page - 1) }}">Previous</a>{% endif %}
+        {% if page > 1 %}<a href="{{ url_for('dictionary', q=search, column=search_column, page=page - 1, filter_column=filter_columns, filter_value=filter_values) }}">Previous</a>{% endif %}
         <span>Page {{ page }} of {{ page_count }}</span>
-        {% if page < page_count %}<a href="{{ url_for('dictionary', q=search, page=page + 1) }}">Next</a>{% endif %}
+        {% if page < page_count %}<a href="{{ url_for('dictionary', q=search, column=search_column, page=page + 1, filter_column=filter_columns, filter_value=filter_values) }}">Next</a>{% endif %}
       </nav>{% endif %}
-    {% else %}<p class="empty-state">{% if search %}No entries start with that text.{% else %}No words yet. Add a few entries or import a CSV to get started.{% endif %}</p>{% endif %}
+    {% else %}<p class="empty-state">{% if search or filters %}No entries match these filters.{% else %}No words yet. Add a few entries or import a CSV to get started.{% endif %}</p>{% endif %}
   </section>
+  <script>
+    (() => {
+      const list = document.getElementById("dictionary-filter-list");
+      const template = document.getElementById("dictionary-filter-template");
+      document.getElementById("add-dictionary-filter").addEventListener("click", () => {
+        const row = template.content.firstElementChild.cloneNode(true);
+        list.appendChild(row);
+        row.querySelector("input").focus();
+      });
+      list.addEventListener("click", (event) => {
+        const removeButton = event.target.closest(".remove-filter");
+        if (removeButton) removeButton.closest(".dictionary-filter-row").remove();
+      });
+    })();
+  </script>
 {% endblock %}

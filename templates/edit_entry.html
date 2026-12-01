@@ -7,6 +7,8 @@
   <form method="post" class="entry-form">
     <input type="hidden" name="page" value="{{ page }}">
     <input type="hidden" name="q" value="{{ search }}">
+    <input type="hidden" name="column" value="{{ search_column }}">
+    {% for filter in filters %}<input type="hidden" name="filter_column" value="{{ filter.column }}"><input type="hidden" name="filter_value" value="{{ filter.value }}">{% endfor %}
     <label>English word or phrase<input name="english" maxlength="120" value="{{ entry.english }}" required></label>
     <label>Faeric word or phrase<input class="faeric-text" name="faeric" maxlength="120" value="{{ entry.faeric }}" required></label>
     <p class="field-hint">Generated pronunciation: {{ entry.pronunciation }}</p>
@@ -14,7 +16,7 @@
     <label>Notes <span class="optional">(optional)</span><input name="notes" maxlength="120" value="{{ entry.notes }}" placeholder="Pronunciation or usage note"></label>
     <div class="edit-actions">
       <button class="primary-button" type="submit">Save changes</button>
-      <a href="{{ url_for('dictionary', page=page, q=search) }}">Cancel</a>
+      <a href="{{ url_for('dictionary', page=page, q=search, column=search_column, filter_column=filter_columns, filter_value=filter_values) }}">Cancel</a>
     </div>
   </form>
 {% endblock %}

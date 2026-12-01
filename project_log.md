@@ -31,4 +31,5 @@
 | 11/30/26 | Presentation in class | 0.25 |
 | 11/30/26 | Clarify runes, update font with corrected "r" and "R" | 0.25 |
 | 11/30/26 | Tense conjugation configured to suggest translation if not in lexicon | 0.25 |
-| **Total** |   | **16.75** |
+| 11/30/26 | Dictionary filters | 0.5 |
+| **Total** |   | **17.25** |
