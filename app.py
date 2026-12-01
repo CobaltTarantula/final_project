@@ -160,13 +160,14 @@ RUNE_REFERENCE = [
     {"rune": "u", "name": "Urd", "meaning": "So", "english": "oo in food", "ipa": "/uː/"},
     {"rune": "O", "name": "Ord", "meaning": "But", "english": "o in go", "ipa": "/o͡ʊ/"},
     {"rune": "y", "name": "Yere", "meaning": "For", "english": "y in yes", "ipa": "/j/"},
+    {"rune": "x", "name": "Glottal stop", "meaning": "Glottal stop", "english": "the break in uh-oh", "ipa": "/ʔ/"},
 ]
 # Keep the rune reference as the single source for rune names and phonemes.
 RUNE_NAMES = {item["rune"]: item["name"] for item in RUNE_REFERENCE}
 RUNE_PRONUNCIATIONS = {
     item["rune"]: item["ipa"].strip("/") for item in RUNE_REFERENCE
 }
-RUNE_PRONUNCIATIONS["'"] = "ʔ"
+RUNE_PRONUNCIATIONS["x"] = "ʔ"
 IRREGULAR_PAST_FORMS = {"hold": "held", "have": "had"}
 ADJECTIVE_DEGREE_SUFFIXES = (
     ("superlative", "est", "ros"),
@@ -230,8 +231,14 @@ FAERIC_RUNE_KEY_CASES = str.maketrans("roalh", "ROALH")
 
 
 def canonicalize_faeric_spelling(value):
-    """Use the documented uppercase rune keys for r, o, a, l, and h."""
+    """Canonicalize rune keys and store glottal stops as the x rune."""
+    value = value.replace("'", "x").replace("’", "x").replace("‘", "x")
     return unicodedata.normalize("NFC", value.translate(FAERIC_RUNE_KEY_CASES))
+
+
+def faeric_english_transliteration(value):
+    """Show the x glottal rune as an apostrophe in Latin transliteration."""
+    return canonicalize_faeric_spelling(value or "").lower().replace("x", "'")
 
 
 def normalize_faeric(value):
@@ -371,7 +378,7 @@ def initialize_db():
     normalization_version = db.execute(
         "SELECT value FROM app_metadata WHERE key = 'lexicon_normalization_version'"
     ).fetchone()
-    if normalization_version is None or normalization_version["value"] != "3":
+    if normalization_version is None or normalization_version["value"] != "4":
         last_id = 0
         while True:
             batch = db.execute(
@@ -398,7 +405,7 @@ def initialize_db():
             last_id = batch[-1]["id"]
         db.execute(
             "INSERT OR REPLACE INTO app_metadata(key, value) "
-            "VALUES ('lexicon_normalization_version', '3')"
+            "VALUES ('lexicon_normalization_version', '4')"
         )
     # Update the original source entry in databases initialized before the user
     # changed the Faeric form for "no" from ni / Nai to Mai.
@@ -474,6 +481,45 @@ def initialize_db():
         db.execute(
             "ALTER TABLE translation_history ADD COLUMN pronunciation_text "
             "TEXT NOT NULL DEFAULT ''"
+        )
+
+    glottal_migration = db.execute(
+        "SELECT value FROM app_metadata WHERE key = 'glottal_rune_migration_version'"
+    ).fetchone()
+    if glottal_migration is None or glottal_migration["value"] != "1":
+        last_history_id = 0
+        while True:
+            history_batch = db.execute(
+                "SELECT id, source_language, target_language, original_text, translated_text "
+                "FROM translation_history WHERE id > ? ORDER BY id LIMIT 1000",
+                (last_history_id,),
+            ).fetchall()
+            if not history_batch:
+                break
+            for history_row in history_batch:
+                original_text = history_row["original_text"]
+                translated_text = history_row["translated_text"]
+                if history_row["source_language"] == "fae":
+                    original_text = canonicalize_faeric_spelling(original_text)
+                if history_row["target_language"] == "fae":
+                    translated_text = canonicalize_faeric_spelling(translated_text)
+                    db.execute(
+                        "UPDATE translation_history SET original_text = ?, translated_text = ?, "
+                        "pronunciation_text = ? WHERE id = ?",
+                        (
+                            original_text, translated_text,
+                            pronunciation_for_faeric(translated_text), history_row["id"],
+                        ),
+                    )
+                elif original_text != history_row["original_text"]:
+                    db.execute(
+                        "UPDATE translation_history SET original_text = ? WHERE id = ?",
+                        (original_text, history_row["id"]),
+                    )
+            last_history_id = history_batch[-1]["id"]
+        db.execute(
+            "INSERT OR REPLACE INTO app_metadata(key, value) "
+            "VALUES ('glottal_rune_migration_version', '1')"
         )
 
     db.executemany(
@@ -783,7 +829,7 @@ def pronunciation_for_faeric(value):
             continue
         if part.isspace():
             output.append(part)
-        elif len(part) == 1 and part in RUNE_NAMES:
+        elif len(part) == 1 and part in RUNE_NAMES and part != "x":
             output.append(RUNE_NAMES[part])
         else:
             output.append("/" + pronunciation_for_affix(part) + "/")
@@ -868,12 +914,35 @@ def donor_translations_for_word(db, word):
     ]
 
 
+DONOR_VERB_INFINITIVE_ENDINGS = {
+    "es": ("ar", "er", "ir"),
+    "fr": ("er", "ir", "re", "oir"),
+    "la": ("are", "ere", "ire", "esse", "posse", "velle", "nolle", "malle", "ferre", "fieri"),
+}
+
+
+def donor_word_is_verb_infinitive(code, word):
+    normalized = orthographic_key(word)
+    return normalized.endswith(DONOR_VERB_INFINITIVE_ENDINGS.get(code, ()))
+
+
+def donor_verb_translations_for_word(db, lemma):
+    """Ask donor languages for an infinitive by translating English 'to <verb>'."""
+    infinitive_query = f"to {lemma}"
+    return [
+        candidate
+        for candidate in donor_translations_for_word(db, infinitive_query)
+        if donor_word_is_verb_infinitive(candidate["code"], candidate["word"])
+    ]
+
+
 def orthographic_key(value):
     decomposed = unicodedata.normalize("NFKD", value).casefold()
     return "".join(
-        character for character in decomposed
+        "x" if character in {"'", "’", "‘"} else character
+        for character in decomposed
         if not unicodedata.combining(character)
-        and (character.isalpha() or character == "'")
+        and (character.isalpha() or character in {"'", "’", "‘"})
     )
 
 
@@ -896,7 +965,7 @@ def normalized_edit_distance(left, right):
 
 
 def faeric_edit_neighbors(word):
-    alphabet = "abcdefghijklmnopqrstuvwxyz'"
+    alphabet = "abcdefghijklmnopqrstuvwyz"
     if not word or len(word) > 32:
         return set()
     neighbors = set()
@@ -916,6 +985,20 @@ def faeric_edit_neighbors(word):
     return {candidate for candidate in neighbors if candidate}
 
 
+def glottal_stop_candidates(word):
+    """Add x only for one vowel replacement or between adjacent consonants."""
+    vowels = set("aeiou")
+    consonants = set("bcdfghjklmnpqrstvwzy")
+    candidates = set()
+    for index, character in enumerate(word):
+        if character in vowels:
+            candidates.add(word[:index] + "x" + word[index + 1:])
+    for index in range(len(word) - 1):
+        if word[index] in consonants and word[index + 1] in consonants:
+            candidates.add(word[:index + 1] + "x" + word[index + 1:])
+    return candidates
+
+
 def distinctness_score(candidate, references, original_candidate):
     distance = min(
         normalized_edit_distance(candidate, reference) for reference in references
@@ -931,7 +1014,21 @@ def pronounce_suggested_faeric(word):
     return pronunciation_for_faeric(word)
 
 
-def faeric_form_from_donor_word(english_word, donor_words):
+def faeric_verb_infinitive(word):
+    """Ensure a generated Faeric verb ends in a long vowel rune followed by R."""
+    word = canonicalize_faeric_spelling(word)
+    folded = word.casefold()
+    vowels = "aeiou"
+    if len(folded) >= 2 and folded[-1] == "r" and folded[-2] in vowels:
+        return word
+    if folded.endswith("r"):
+        return canonicalize_faeric_spelling(word[:-1] + "a" + word[-1:])
+    if folded and folded[-1] in vowels:
+        return canonicalize_faeric_spelling(word + "r")
+    return canonicalize_faeric_spelling(word + "ar")
+
+
+def faeric_form_from_donor_word(english_word, donor_words, infinitive_verb=False):
     """Choose the most distinct donor word, then score vowel and letter changes."""
     base_words = []
     for donor in donor_words:
@@ -945,13 +1042,14 @@ def faeric_form_from_donor_word(english_word, donor_words):
         donor_words,
         key=lambda donor: normalized_edit_distance(english_word, donor["word"]),
     )
-    selected_word = orthographic_key(selected["word"])
+    # A literal x in a reference-language spelling is not automatically the
+    # Faeric glottal rune; represent its usual /ks/ sound without using x.
+    selected_word = orthographic_key(selected["word"]).replace("x", "ks")
     references = list(dict.fromkeys([orthographic_key(english_word), *base_words]))
     vowels = set("aeiou")
     candidates = {
         selected_word,
         "".join(character for character in selected_word if character not in vowels),
-        "".join("'" if character in vowels else character for character in selected_word),
     }
     candidates = {candidate for candidate in candidates if candidate}
     original_candidate = selected_word
@@ -977,6 +1075,18 @@ def faeric_form_from_donor_word(english_word, donor_words):
             break
         best, best_score = improved, improved_score
 
+    glottal_candidates = glottal_stop_candidates(best)
+    if glottal_candidates:
+        best = max(
+            {best, *glottal_candidates},
+            key=lambda candidate: distinctness_score(
+                candidate, references, original_candidate
+            ),
+        )
+
+    if infinitive_verb:
+        best = faeric_verb_infinitive(best)
+
     return {
         "english": english_word,
         "faeric": best,
@@ -1000,6 +1110,11 @@ def suggest_faeric_words(db, unknown_words):
 @app.template_filter("pronunciation_case")
 def pronunciation_case(value):
     return normalize_pronunciation_text(value or "")
+
+
+@app.template_filter("english_transliteration")
+def english_transliteration(value):
+    return faeric_english_transliteration(value)
 
 
 def pronunciation_for_word(entry, fallback):
@@ -1078,6 +1193,131 @@ def suggest_unadded_verb_forms(text, entries, conjugations):
                 suppress_external_words.add(normalized)
 
     return suggestions, suppress_external_words
+
+
+def inferred_past_verb_root(word):
+    normalized = normalize_english(word)
+    irregular_roots = {
+        past_form: lemma for lemma, past_form in IRREGULAR_PAST_FORMS.items()
+    }
+    if normalized in irregular_roots:
+        return irregular_roots[normalized]
+    if normalized.endswith("ied") and len(normalized) > 3:
+        stem = normalized[:-3]
+        return stem + ("y" if len(stem) > 1 else "ie")
+    if not normalized.endswith("ed") or len(normalized) <= 2:
+        return None
+
+    stem = normalized[:-2]
+    if len(stem) > 2 and stem[-1] == stem[-2] and stem[-1] in "bdfgklmnprt":
+        return stem[:-1]
+    if stem.endswith(("v", "c")):
+        return stem + "e"
+    if (
+        len(stem) >= 3
+        and stem[-1] not in "aeiou"
+        and stem[-2] in "aeiou"
+        and stem[-3] not in "aeiou"
+    ):
+        return stem + "e"
+    if stem.endswith("ng"):
+        return stem + "e"
+    return stem
+
+
+def suggest_verb_forms_from_unknown_roots(
+    db, text, entries, conjugations, already_handled_words
+):
+    """Translate an inferred missing verb root, then apply its tense rule."""
+    words = {row["english_norm"] for row in entries}
+    verbs = [row for row in entries if row["part_of_speech"] == "verb"]
+    rules_by_tense = {rule["tense"]: rule for rule in conjugations}
+    raw_pieces = TOKEN_RE.findall(text)
+    suggestions = []
+    suppressed_unknowns = set()
+    attempted_online_lookup = False
+    handled_forms = set()
+
+    def missing_root_suggestion(english_form, root_english, tense, suppress_words):
+        nonlocal attempted_online_lookup
+        english_norm = normalize_english(english_form)
+        if english_norm in words or english_norm in handled_forms:
+            return
+        rule = rules_by_tense.get(tense)
+        if rule is None or not (rule["prefix"] or rule["suffix"]):
+            return
+        root_norm = normalize_english(root_english)
+        if any(verb["english_norm"] == root_norm for verb in verbs):
+            return
+
+        attempted_online_lookup = True
+        donor_words = donor_verb_translations_for_word(db, root_english)
+        root_suggestion = faeric_form_from_donor_word(
+            root_english, donor_words, infinitive_verb=True
+        )
+        if root_suggestion is None:
+            suppressed_unknowns.update(normalize_english(word) for word in suppress_words)
+            handled_forms.add(english_norm)
+            return
+
+        root_faeric = root_suggestion["faeric"]
+        conjugated_faeric = canonicalize_faeric_spelling(
+            rule["prefix"] + root_faeric + rule["suffix"]
+        )
+        suggestions.append({
+            "english": english_form,
+            "faeric": conjugated_faeric,
+            "pronunciation": pronunciation_for_faeric(conjugated_faeric),
+            "source_language": root_suggestion["source_language"],
+            "source_word": root_suggestion["source_word"],
+            "source_lemma": root_english,
+            "root_english": root_english,
+            "root_faeric": root_faeric,
+            "root_pronunciation": root_suggestion["pronunciation"],
+            "suggestion_type": "verb_conjugation_from_root",
+            "tense": tense,
+            "prefix": rule["prefix"],
+            "suffix": rule["suffix"],
+            "alternatives": donor_words,
+        })
+        handled_forms.add(english_norm)
+        suppressed_unknowns.update(normalize_english(word) for word in suppress_words)
+
+    for index, piece in enumerate(raw_pieces):
+        if not piece.isalnum():
+            continue
+        normalized = normalize_english(piece)
+        if (
+            normalized not in words
+            and normalized not in already_handled_words
+            and inferred_past_verb_root(normalized) is not None
+        ):
+            root = inferred_past_verb_root(normalized)
+            missing_root_suggestion(piece, root, "past", {piece})
+
+        if normalized != "will":
+            continue
+        next_index = index + 1
+        while next_index < len(raw_pieces) and raw_pieces[next_index].isspace():
+            next_index += 1
+        if next_index >= len(raw_pieces) or not raw_pieces[next_index].isalnum():
+            continue
+        english_form = "".join(raw_pieces[index:next_index + 1])
+        if (
+            normalize_english(english_form) in words
+            or normalize_english(english_form) in handled_forms
+        ):
+            continue
+        root = raw_pieces[next_index]
+        if normalize_english(root) in already_handled_words:
+            continue
+        if find_english_verb(root, verbs)[0] is not None:
+            continue
+        missing_root_suggestion(
+            english_form, root, "future", {piece, root}
+        )
+
+    return suggestions, suppressed_unknowns, attempted_online_lookup
 
 
 def translate_text(text, direction, entries, rules, conjugations):
@@ -1420,7 +1660,53 @@ def translate():
                     request.form.get("suggestion_faeric", "").strip()
                 )
                 source_language = request.form.get("suggestion_source_language", "").strip()
-                if not english or not faeric or max(len(english), len(faeric)) > 120:
+                suggestion_type = request.form.get("suggestion_type", "")
+                root_english = request.form.get("suggestion_root_english", "").strip()
+                root_faeric = canonicalize_faeric_spelling(
+                    request.form.get("suggestion_root_faeric", "").strip()
+                )
+                tense = request.form.get("suggestion_tense", "")
+                if suggestion_type == "verb_conjugation_from_root":
+                    rule = db.execute(
+                        "SELECT * FROM language_rules WHERE kind = 'conjugation' "
+                        "AND enabled = 1 AND tense = ?", (tense,)
+                    ).fetchone()
+                    if not english or not root_english or not root_faeric or not rule:
+                        message = "Enter a root Faeric verb and keep the conjugation rule valid."
+                    elif max(len(english), len(faeric), len(root_english), len(root_faeric)) > 120:
+                        message = "Keep each English and Faeric word to 120 characters or fewer."
+                    else:
+                        derived_faeric = canonicalize_faeric_spelling(
+                            rule["prefix"] + root_faeric + rule["suffix"]
+                        )
+                        before = db.total_changes
+                        for entry_english, entry_faeric, part_of_speech, notes in (
+                            (root_english, root_faeric, "verb", "Accepted suggested root verb"),
+                            (english, derived_faeric, "verb form", f"Generated {tense} form of {root_english}"),
+                        ):
+                            db.execute(
+                                """INSERT OR IGNORE INTO lexicon_entries
+                                   (english, faeric, english_norm, faeric_norm,
+                                    part_of_speech, notes, pronunciation)
+                                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                                (
+                                    entry_english, entry_faeric,
+                                    normalize_english(entry_english), normalize_faeric(entry_faeric),
+                                    part_of_speech, notes,
+                                    pronunciation_for_faeric(entry_faeric),
+                                ),
+                            )
+                        added = db.total_changes - before
+                        if added:
+                            db.execute(
+                                "UPDATE app_metadata SET value = "
+                                "CAST(CAST(value AS INTEGER) + ? AS TEXT) "
+                                "WHERE key = 'lexicon_entry_count'", (added,)
+                            )
+                            message = f"Added the root verb and {tense} form for ‘{english}’."
+                        else:
+                            message = f"Those forms for ‘{english}’ are already in the dictionary."
+                elif not english or not faeric or max(len(english), len(faeric)) > 120:
                     message = "Enter a Faeric word of 120 characters or fewer."
                 else:
                     before = db.total_changes
@@ -1448,7 +1734,8 @@ def translate():
 
             translation_input = (
                 rewrite_english_possessives(original)
-                if direction == "en_to_fae" else original
+                if direction == "en_to_fae"
+                else canonicalize_faeric_spelling(original)
             )
             rules = db.execute(
                 "SELECT * FROM language_rules WHERE enabled = 1 AND kind = 'suffix' ORDER BY id"
@@ -1463,20 +1750,33 @@ def translate():
             )
             conjugation_suggestions = []
             conjugation_unknowns = set()
+            root_conjugation_suggestions = []
+            root_conjugation_unknowns = set()
+            attempted_root_lookup = False
             if direction == "en_to_fae":
                 conjugation_suggestions, conjugation_unknowns = suggest_unadded_verb_forms(
                     translation_input, entries, conjugations
+                )
+                (
+                    root_conjugation_suggestions,
+                    root_conjugation_unknowns,
+                    attempted_root_lookup,
+                ) = suggest_verb_forms_from_unknown_roots(
+                    db, translation_input, entries, conjugations, conjugation_unknowns
                 )
             result, unknown_words, pronunciation = translate_text(
                 translation_input, direction, entries, rules, conjugations
             )
             if direction == "en_to_fae":
-                transliteration = result
+                transliteration = faeric_english_transliteration(result)
             if direction == "en_to_fae":
                 suggestions.extend(conjugation_suggestions)
+                suggestions.extend(root_conjugation_suggestions)
+                uses_online_suggestions = attempted_root_lookup
                 donor_unknowns = [
                     word for word in unknown_words
                     if normalize_english(word) not in conjugation_unknowns
+                    and normalize_english(word) not in root_conjugation_unknowns
                 ]
                 if donor_unknowns:
                     uses_online_suggestions = True

@@ -32,4 +32,5 @@
 | 11/30/26 | Clarify runes, update font with corrected "r" and "R" | 0.25 |
 | 11/30/26 | Tense conjugation configured to suggest translation if not in lexicon | 0.25 |
 | 11/30/26 | Dictionary filters | 0.5 |
-| **Total** |   | **17.25** |
+| 11/30/26 | Detect undefined root verbs from conjugated verbs, and suggest translations of root verbs, suggested translations with transliteration to better show effect, glottal stop rules fixed | 1.0 |
+| **Total** |   | **18.25** |

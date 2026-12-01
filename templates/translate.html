@@ -23,7 +23,7 @@
           {% if result is not none %}
             <p class="translation-result {% if direction == 'en_to_fae' %}faeric-text{% endif %}">{{ result }}</p>
             {% if direction == 'en_to_fae' and pronunciation %}<p class="pronunciation-result"><span class="field-label">Pronunciation</span><span>{{ pronunciation }}</span></p>{% endif %}
-            {% if direction == 'en_to_fae' and transliteration is not none %}<p class="pronunciation-result"><span class="field-label">English transliteration</span><code>{{ transliteration|lower }}</code></p>{% endif %}
+            {% if direction == 'en_to_fae' and transliteration is not none %}<p class="pronunciation-result"><span class="field-label">English transliteration</span><code>{{ transliteration }}</code></p>{% endif %}
             {% if unknown_words %}<p class="unknown-note">Not found in lexicon: {{ unknown_words | join(", ") }}</p>{% else %}<p class="field-hint">All words matched your lexicon or rules.</p>{% endif %}
           {% else %}
             <p class="placeholder-result">Your translation will appear here.</p>
@@ -43,7 +43,7 @@
         </div>
         <button class="text-button suggestion-close" type="button" aria-label="Close suggestions">×</button>
       </div>
-      {% if uses_online_suggestions %}<p class="suggestion-source-note">Word-level translation candidates come from the free MyMemory service. Unknown words that are not recognized as verb conjugations are sent online to look up Spanish, French, and Latin equivalents.</p>{% else %}<p class="suggestion-source-note">These forms were generated from existing Faeric verbs and the language's conjugation rules. They were not looked up in external reference languages.</p>{% endif %}
+      {% if uses_online_suggestions %}<p class="suggestion-source-note">For missing verb roots, the root word is looked up through the free MyMemory service and the Faeric tense rule is applied to that suggestion. Other unknown words may also be sent online to look up Spanish, French, and Latin equivalents.</p>{% else %}<p class="suggestion-source-note">These forms were generated from existing Faeric verbs and the language's conjugation rules. They were not looked up in external reference languages.</p>{% endif %}
       <div class="suggestion-list">
         {% for suggestion in suggestions %}
           <article class="suggestion-card">
@@ -58,15 +58,27 @@
                 {% endfor %}
               </p>
             {% endif %}
-            <form method="post" action="{{ url_for('translate') }}" class="suggestion-accept-form">
+            <form method="post" action="{{ url_for('translate') }}" class="suggestion-accept-form"{% if suggestion.suggestion_type == 'verb_conjugation_from_root' %} data-prefix="{{ suggestion.prefix }}" data-suffix="{{ suggestion.suffix }}"{% endif %}>
               <input type="hidden" name="action" value="accept_suggestion">
               <input type="hidden" name="source_text" value="{{ original }}">
               <input type="hidden" name="suggestion_english" value="{{ suggestion.english }}">
               <input type="hidden" name="suggestion_source_language" value="{{ suggestion.source_language }}">
+              <input type="hidden" name="suggestion_type" value="{{ suggestion.suggestion_type|default('') }}">
+              {% if suggestion.suggestion_type == 'verb_conjugation_from_root' %}
+                <input type="hidden" name="suggestion_root_english" value="{{ suggestion.root_english }}">
+                <input type="hidden" name="suggestion_tense" value="{{ suggestion.tense }}">
+                <label>Suggested root verb ({{ suggestion.root_english }})
+                  <input class="faeric-text suggestion-root-faeric" name="suggestion_root_faeric" value="{{ suggestion.root_faeric }}" maxlength="120" required>
+                </label>
+                <p class="suggestion-transliteration suggestion-root-transliteration">English transliteration: <code>{{ suggestion.root_faeric|english_transliteration }}</code></p>
+                <p class="suggestion-pronunciation suggestion-root-pronunciation">Root pronunciation: {{ suggestion.root_pronunciation }}</p>
+                <p class="field-hint">The root will be added first, then the {{ suggestion.tense }} form will be generated from it.</p>
+              {% endif %}
               <label>Suggested Faeric word
-                <input class="faeric-text" name="suggestion_faeric" value="{{ suggestion.faeric }}" maxlength="120" required>
+                <input class="faeric-text suggestion-derived-faeric" name="suggestion_faeric" value="{{ suggestion.faeric }}" maxlength="120" {% if suggestion.suggestion_type == 'verb_conjugation_from_root' %}readonly{% endif %} required>
               </label>
-              <p class="suggestion-pronunciation">Pronunciation: {{ suggestion.pronunciation }}</p>
+              <p class="suggestion-transliteration suggestion-derived-transliteration">English transliteration: <code>{{ suggestion.faeric|english_transliteration }}</code></p>
+              <p class="suggestion-pronunciation suggestion-derived-pronunciation">Pronunciation: {{ suggestion.pronunciation }}</p>
               <div class="suggestion-actions">
                 <button class="primary-button" type="submit">Accept and add to dictionary</button>
                 <button class="secondary-button reject-suggestion" type="button">Reject</button>
@@ -82,7 +94,7 @@
     <div class="section-heading"><h2>Recent translations</h2><a href="{{ url_for('history') }}">View history</a></div>
     {% if recent %}
       {% for row in recent %}
-        <div class="recent-row"><span class="{% if row.source_language == 'fae' %}faeric-text{% endif %}">{{ row.original_text }}</span><span class="recent-result"><span class="{% if row.target_language == 'fae' %}faeric-text{% endif %}">{{ row.translated_text }}</span>{% if row.target_language == 'fae' and row.pronunciation_text %}<small>Pronunciation: {{ row.pronunciation_text|pronunciation_case }}</small><small>English transliteration: <code>{{ row.translated_text|lower }}</code></small>{% endif %}</span><time>{{ row.created_at }}</time></div>
+        <div class="recent-row"><span class="{% if row.source_language == 'fae' %}faeric-text{% endif %}">{{ row.original_text }}</span><span class="recent-result"><span class="{% if row.target_language == 'fae' %}faeric-text{% endif %}">{{ row.translated_text }}</span>{% if row.target_language == 'fae' and row.pronunciation_text %}<small>Pronunciation: {{ row.pronunciation_text|pronunciation_case }}</small><small>English transliteration: <code>{{ row.translated_text|english_transliteration }}</code></small>{% endif %}</span><time>{{ row.created_at }}</time></div>
       {% endfor %}
     {% else %}<p class="empty-state">Your saved translations will show up here.</p>{% endif %}
   </section>
@@ -129,17 +141,37 @@
         const runeNames = {{ rune_names|tojson }};
         dialog.querySelectorAll(".suggestion-accept-form").forEach((form) => {
           const faericInput = form.querySelector('[name="suggestion_faeric"]');
-          const pronunciation = form.querySelector(".suggestion-pronunciation");
-          const refreshPronunciation = () => {
-            faericInput.value = faericInput.value.replace(/[roalh]/g, (rune) => rune.toUpperCase());
-            const generated = faericInput.value.split(/(\s+)/).map((part) => {
+          const rootInput = form.querySelector('[name="suggestion_root_faeric"]');
+          const pronunciation = form.querySelector(".suggestion-derived-pronunciation");
+          const derivedTransliteration = form.querySelector(".suggestion-derived-transliteration code");
+          const rootTransliteration = form.querySelector(".suggestion-root-transliteration code");
+          const prefix = form.dataset.prefix || "";
+          const suffix = form.dataset.suffix || "";
+          const canonicalFaeric = (value) => value
+            .replace(/[’‘']/g, "x")
+            .replace(/[roalh]/g, (rune) => rune.toUpperCase());
+          const pronounce = (value) => value.split(/(\s+)/).map((part) => {
               if (!part || /^\s+$/.test(part)) return part;
-              if (part.length === 1 && runeNames[part]) return runeNames[part];
+              if (part.length === 1 && part !== "x" && runeNames[part]) return runeNames[part];
               return `/${[...part].map((rune) => runePronunciations[rune] || rune).join("")}/`;
             }).join("");
+          const transliterate = (value) => value.toLowerCase().replace(/x/g, "'");
+          const refreshPronunciation = () => {
+            if (rootInput) {
+              rootInput.value = canonicalFaeric(rootInput.value);
+              faericInput.value = canonicalFaeric(`${prefix}${rootInput.value}${suffix}`);
+              rootTransliteration.textContent = transliterate(rootInput.value);
+              form.querySelector(".suggestion-root-pronunciation").textContent = `Root pronunciation: ${pronounce(rootInput.value)}`;
+            } else {
+              faericInput.value = canonicalFaeric(faericInput.value);
+            }
+            derivedTransliteration.textContent = transliterate(faericInput.value);
+            const generated = pronounce(faericInput.value);
             pronunciation.textContent = `Pronunciation: ${generated}`;
           };
           faericInput.addEventListener("input", refreshPronunciation);
+          if (rootInput) rootInput.addEventListener("input", refreshPronunciation);
+          refreshPronunciation();
         });
 
         dialog.querySelector(".suggestion-close").addEventListener("click", () => {
