@@ -33,4 +33,5 @@
 | 11/30/26 | Tense conjugation configured to suggest translation if not in lexicon | 0.25 |
 | 11/30/26 | Dictionary filters | 0.5 |
 | 11/30/26 | Detect undefined root verbs from conjugated verbs, and suggest translations of root verbs, suggested translations with transliteration to better show effect, glottal stop rules fixed | 1.0 |
-| **Total** |   | **18.25** |
+| 12/1/26 | Number page with runes, names, pronunciations, and a number system implemented | 3.0 |
+| **Total** |   | **21.25** |

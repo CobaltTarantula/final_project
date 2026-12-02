@@ -32,6 +32,10 @@ NON_POSSESSIVE_CONTRACTION_OWNERS = {
 MAX_TEXT_LENGTH = 500
 LEXICON_PAGE_SIZE = 50
 LEXICON_LOOKUP_BATCH_SIZE = 500
+NUMBER_WORDS = (
+    ("zero", 0), ("one", 1), ("two", 2), ("three", 3), ("four", 4),
+    ("five", 5), ("six", 6), ("seven", 7), ("eight", 8), ("nine", 9),
+)
 DICTIONARY_FILTER_FIELDS = (
     "english", "faeric", "pronunciation", "transliteration", "part_of_speech", "notes",
 )
@@ -239,6 +243,41 @@ def canonicalize_faeric_spelling(value):
 def faeric_english_transliteration(value):
     """Show the x glottal rune as an apostrophe in Latin transliteration."""
     return canonicalize_faeric_spelling(value or "").lower().replace("x", "'")
+
+
+def faeric_numeral_for_integer(value):
+    """Encode each nonzero place as zero markers followed by its digit."""
+    if value < 0:
+        return None
+    digits = str(value)
+    if value == 0:
+        return "0"
+    return "".join(
+        "0" * (len(digits) - index - 1) + digit
+        for index, digit in enumerate(digits)
+        if digit != "0"
+    )
+
+
+def integer_from_faeric_numeral(value):
+    """Sum numeral terms, using each zero run as a power-of-ten marker."""
+    if not value or not value.isascii() or not value.isdigit():
+        return None
+    if set(value) == {"0"}:
+        return 0
+    total = 0
+    index = 0
+    while index < len(value):
+        zero_count = 0
+        while index < len(value) and value[index] == "0":
+            zero_count += 1
+            index += 1
+        if index >= len(value):
+            return None
+        digit = int(value[index])
+        total += digit * (10 ** zero_count)
+        index += 1
+    return total
 
 
 def normalize_faeric(value):
@@ -1462,6 +1501,42 @@ def translate_text(text, direction, entries, rules, conjugations):
                 pronunciation_pieces.append(piece)
             continue
 
+        if piece.isascii() and piece.isdigit():
+            adjacent_decimal_or_group_separator = (
+                piece_index >= 2
+                and pieces[piece_index - 1] in {".", ","}
+                and pieces[piece_index - 2].isascii()
+                and pieces[piece_index - 2].isdigit()
+            ) or (
+                piece_index + 2 < len(pieces)
+                and pieces[piece_index + 1] in {".", ","}
+                and pieces[piece_index + 2].isascii()
+                and pieces[piece_index + 2].isdigit()
+            )
+            if adjacent_decimal_or_group_separator:
+                translated.append(piece)
+                if forward:
+                    pronunciation_pieces.append("")
+                continue
+            if forward:
+                numeric_value = int(piece)
+                faeric_number = faeric_numeral_for_integer(numeric_value)
+                if faeric_number is not None:
+                    translated.append(faeric_number)
+                    # Number names have not been defined yet.
+                    pronunciation_pieces.append("")
+                    continue
+            else:
+                numeric_value = integer_from_faeric_numeral(piece)
+                if numeric_value is not None:
+                    translated.append(str(numeric_value))
+                    continue
+            translated.append(piece)
+            unknown.append(piece)
+            if forward:
+                pronunciation_pieces.append("")
+            continue
+
         normalized = normalize_english(piece) if forward else normalize_faeric(piece)
         if forward and normalize_faeric(piece) in conjugated_forms:
             translated.append(piece)
@@ -1710,14 +1785,20 @@ def translate():
                     message = "Enter a Faeric word of 120 characters or fewer."
                 else:
                     before = db.total_changes
+                    suggested_pos = (
+                        "number"
+                        if normalize_english(english) in {word for word, _digit in NUMBER_WORDS}
+                        else ""
+                    )
                     db.execute(
                         """INSERT OR IGNORE INTO lexicon_entries
                            (english, faeric, english_norm, faeric_norm,
                             part_of_speech, notes, pronunciation)
-                           VALUES (?, ?, ?, ?, '', ?, ?)""",
+                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
                         (
                             english, faeric, normalize_english(english),
                             normalize_faeric(faeric),
+                            suggested_pos,
                             f"Accepted algorithmic suggestion based on {source_language}",
                             pronounce_suggested_faeric(faeric),
                         ),
@@ -1777,6 +1858,7 @@ def translate():
                     word for word in unknown_words
                     if normalize_english(word) not in conjugation_unknowns
                     and normalize_english(word) not in root_conjugation_unknowns
+                    and not (word.isascii() and word.isdigit())
                 ]
                 if donor_unknowns:
                     uses_online_suggestions = True
@@ -2225,6 +2307,39 @@ def history():
 @app.get("/runes")
 def runes():
     return render_template("runes.html", runes=RUNE_REFERENCE, **page_data())
+
+
+@app.get("/numbers")
+def numbers():
+    db = get_db()
+    word_set = {word for word, _digit in NUMBER_WORDS}
+    entry_rows = db.execute(
+        "SELECT english, english_norm, faeric, pronunciation FROM lexicon_entries "
+        "WHERE part_of_speech = 'number' AND english_norm IN ("
+        + ",".join("?" for _ in word_set) + ") "
+        "ORDER BY id",
+        tuple(word_set),
+    ).fetchall()
+    entries_by_word = {}
+    for row in entry_rows:
+        entries_by_word.setdefault(row["english_norm"], row)
+    number_reference = [
+        {
+            "digit": digit,
+            "english": word,
+            "entry": entries_by_word.get(normalize_english(word)),
+        }
+        for word, digit in NUMBER_WORDS
+    ]
+    tens_mappings = [
+        {"digit": digit, "faeric": f"0{digit}", "value": digit * 10}
+        for digit in range(1, 10)
+    ]
+    return render_template(
+        "numbers.html", number_reference=number_reference,
+        tens_mappings=tens_mappings,
+        **page_data()
+    )
 
 
 initialize_db()

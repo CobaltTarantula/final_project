@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Numbers · Faeric{% endblock %}
+{% block content %}
+  <div class="number-reference">
+    <h1>Faeric numbers</h1>
+    <p class="subtitle">The custom font maps the keyboard digits 0–9 to these Faeric numeral glyphs.</p>
+    <div class="number-grid" aria-label="Faeric numerals and number words zero through nine">
+      {% for item in number_reference %}
+        <article class="number-card">
+          <span class="number-value">{{ item.digit }} · {{ item.english }}</span>
+          <span class="number-glyph faeric-text" role="img" aria-label="Faeric numeral {{ item.digit }}">{{ item.digit }}</span>
+          {% if item.entry %}
+            <span class="number-word faeric-text">{{ item.entry.faeric }}</span>
+            <code class="number-transliteration">{{ item.entry.faeric|english_transliteration }}</code>
+            <span class="number-pronunciation"><strong>Pronunciation:</strong> {{ item.entry.pronunciation }}</span>
+          {% else %}
+            <span class="number-pronunciation">No dictionary entry found</span>
+          {% endif %}
+        </article>
+      {% endfor %}
+    </div>
+    <section class="number-rule-section">
+      <h2>Place-value notation</h2>
+      <p>Put one <span class="faeric-text number-inline">0</span> before a digit for each time it is multiplied by 10. Write each nonzero place from largest to smallest; omit zero-valued places. For example, <span class="faeric-text number-inline">012</span> means 12.</p>
+      <div class="table-wrap">
+        <table class="number-table">
+          <thead><tr><th>Faeric numerals</th><th>Value</th><th>Reading</th></tr></thead>
+          <tbody>
+            {% for item in tens_mappings %}
+              <tr><td class="faeric-text number-sequence">{{ item.faeric }}</td><td>{{ item.value }}</td><td>{{ item.digit }} × 10</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <p class="rule-explainer"><strong>Extending the rule</strong><br>Leading zeros mark repeated multiplication by 10: <span class="faeric-text number-inline">001</span> means 1 × 10 × 10 = 100, and <span class="faeric-text number-inline">0001</span> means 1,000. Each nonzero place is written as its own term, so <span class="faeric-text number-inline">001023</span> means 100 + 20 + 3 = 123. The dictionary supplies Faeric names and pronunciations for 0–9; pronunciations for larger numbers are not defined yet.</p>
+  </div>
+{% endblock %}
