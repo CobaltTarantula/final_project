@@ -34,4 +34,5 @@
 | 11/30/26 | Dictionary filters | 0.5 |
 | 11/30/26 | Detect undefined root verbs from conjugated verbs, and suggest translations of root verbs, suggested translations with transliteration to better show effect, glottal stop rules fixed | 1.0 |
 | 12/1/26 | Number page with runes, names, pronunciations, and a number system implemented | 3.0 |
-| **Total** |   | **21.25** |
+| 12/2/26 | Started Final Report, created collaboration doc (to be a pdf in the future) | 0.75 |
+| **Total** |   | **22.0** |
