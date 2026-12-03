@@ -25,6 +25,17 @@ TOKEN_RE = re.compile(r"\w+|[^\w\s]+|\s+", re.UNICODE)
 ENGLISH_POSSESSIVE_RE = re.compile(
     r"(?P<owner>\b[\w-]+)(?:\x27|\u2019)s(?P<space>\s+)(?P<owned>[\w-]+)", re.UNICODE
 )
+ENGLISH_NEGATION_CONTRACTIONS = {
+    "don't": "do not", "doesn't": "does not", "didn't": "did not",
+    "isn't": "is not", "aren't": "are not", "wasn't": "was not",
+    "weren't": "were not", "haven't": "have not", "hasn't": "has not",
+    "hadn't": "had not", "won't": "will not",
+}
+ENGLISH_NEGATION_CONTRACTION_RE = re.compile(
+    r"\b(?:don['’]t|doesn['’]t|didn['’]t|isn['’]t|aren['’]t|wasn['’]t|"
+    r"weren['’]t|haven['’]t|hasn['’]t|hadn['’]t|won['’]t)\b",
+    re.IGNORECASE,
+)
 NON_POSSESSIVE_CONTRACTION_OWNERS = {
     "he", "how", "it", "let", "she", "that", "there", "they", "we", "what",
     "when", "where", "which", "who", "why", "you",
@@ -73,6 +84,10 @@ SOURCE_LEXICON = [
     ("to", "j", "rune meaning", "Jhu", "Rune name"),
     ("from", "J", "rune meaning", "Zhu", "Rune name; also of"),
     ("of", "J", "rune meaning", "Zhu", "Rune name; also from"),
+    ("this", "est", "demonstrative", "", "Singular, near"),
+    ("that", "es", "demonstrative", "", "Singular, far"),
+    ("these", "estu", "demonstrative", "", "Plural, near"),
+    ("those", "eso", "demonstrative", "", "Plural, far"),
     ("or", "n", "rune meaning", "Nur", "Rune name"),
     ("nor", "m", "rune meaning", "Mur", "Rune name"),
     ("so", "u", "rune meaning", "Urd", "Rune name"),
@@ -112,6 +127,7 @@ SOURCE_LEXICON = [
     ("circle", "Serklar", "verb", "Seerklare", ""),
     ("hold", "kdar", "verb", "K’dare", ""),
     ("protect", "Proter", "verb", "Protere", ""),
+    ("be", "seR", "verb", "", ""),
     ("who", "not", "question word", "Note", ""),
     ("what", "nod", "question word", "Node", ""),
     ("when", "tki", "question word", "Tkai", ""),
@@ -121,7 +137,7 @@ SOURCE_LEXICON = [
     ("which", "nin", "question word", "Naiy’n", ""),
     ("with", "hun", "preposition", "H’un", ""),
     ("without", "hum", "preposition", "H’um", ""),
-    ("not", "km", "negation", "K’m", ""),
+    ("not", "zun", "negation", "", ""),
     ("yes", "hi", "answer", "Hai", ""),
     ("no", "Mai", "answer", "Mai", ""),
     ("hello", "hol", "greeting", "Hol", ""),
@@ -131,6 +147,9 @@ SOURCE_LEXICON = [
 
 SOURCE_CONJUGATIONS = [
     ("present", "u", "", "Present = u + pronoun + verb"),
+    ("ongoing", "o", "", "Ongoing = o + pronoun + full infinitive verb"),
+    ("completed", "n", "", "Completed = n + pronoun + full infinitive verb"),
+    ("passive", "m", "", "Passive = m + pronoun + full infinitive verb"),
     ("past", "", "n", "Past = pronoun + verb + n"),
     ("future", "", "m", "Future = pronoun + verb + m"),
 ]
@@ -172,7 +191,41 @@ RUNE_PRONUNCIATIONS = {
     item["rune"]: item["ipa"].strip("/") for item in RUNE_REFERENCE
 }
 RUNE_PRONUNCIATIONS["x"] = "ʔ"
+FAERIC_CONSONANT_CLASHES = {("k", "m"), ("m", "n")}
 IRREGULAR_PAST_FORMS = {"hold": "held", "have": "had"}
+ENGLISH_BE_FORMS = {
+    "am": "present", "is": "present", "are": "present",
+    "was": "past", "were": "past",
+}
+ENGLISH_HAVE_FORMS = {"have": "present", "has": "present", "had": "past"}
+IRREGULAR_PARTICIPLE_FORMS = {
+    "hold": "held", "have": "had", "be": "been", "do": "done",
+    "go": "gone", "see": "seen", "eat": "eaten", "write": "written",
+    "take": "taken", "give": "given", "know": "known", "make": "made",
+    "come": "come", "run": "run", "read": "read", "speak": "spoken",
+    "break": "broken", "choose": "chosen", "drive": "driven",
+}
+IRREGULAR_PARTICIPLE_TO_VERB = {
+    participle: lemma for lemma, participle in IRREGULAR_PARTICIPLE_FORMS.items()
+}
+IRREGULAR_GERUND_FORMS = {
+    "lie": "lying", "die": "dying", "tie": "tying", "run": "running",
+    "sit": "sitting", "stop": "stopping", "swim": "swimming",
+    "get": "getting", "put": "putting", "begin": "beginning", "plan": "planning",
+}
+IRREGULAR_GERUND_TO_VERB = {
+    gerund: lemma for lemma, gerund in IRREGULAR_GERUND_FORMS.items()
+}
+IRREGULAR_PLURAL_TO_SINGULAR = {
+    "children": "child", "men": "man", "women": "woman", "people": "person",
+    "mice": "mouse", "geese": "goose", "teeth": "tooth", "feet": "foot",
+    "oxen": "ox", "leaves": "leaf", "wolves": "wolf", "knives": "knife",
+    "lives": "life", "wives": "wife", "loaves": "loaf", "halves": "half",
+    "calves": "calf", "shelves": "shelf", "thieves": "thief",
+}
+IRREGULAR_SINGULAR_TO_PLURAL = {
+    singular: plural for plural, singular in IRREGULAR_PLURAL_TO_SINGULAR.items()
+}
 ADJECTIVE_DEGREE_SUFFIXES = (
     ("superlative", "est", "ros"),
     ("comparative", "er", "ro"),
@@ -283,6 +336,27 @@ def integer_from_faeric_numeral(value):
 def normalize_faeric(value):
     # These five lowercase spellings are aliases for their documented rune keys.
     return canonicalize_faeric_spelling(value)
+
+
+def faeric_conjugation_form(*components):
+    """Join conjugation parts, inserting x when a morpheme boundary clashes."""
+    result = ""
+    vowels = set("aeiou")
+    for component in components:
+        component = canonicalize_faeric_spelling(component or "")
+        if not component:
+            continue
+        if result:
+            left = result[-1].casefold()
+            right = component[0].casefold()
+            left_is_consonant = left.isalpha() and left not in vowels and left != "x"
+            right_is_consonant = right.isalpha() and right not in vowels and right != "x"
+            if left_is_consonant and right_is_consonant and (
+                left == right or (left, right) in FAERIC_CONSONANT_CLASHES
+            ):
+                result += "x"
+        result += component
+    return canonicalize_faeric_spelling(result)
 
 
 def connect_db():
@@ -565,24 +639,65 @@ def initialize_db():
         "INSERT OR IGNORE INTO languages (code, name) VALUES (?, ?)",
         [("en", "English"), ("fae", "Faeric")],
     )
+
     lexicon_count_already_initialized = db.execute(
         "SELECT 1 FROM app_metadata WHERE key = 'lexicon_entry_count'"
     ).fetchone() is not None
-    source_lexicon_change_start = db.total_changes
-    db.executemany(
-        """INSERT OR IGNORE INTO lexicon_entries
-           (english, faeric, english_norm, faeric_norm, part_of_speech, notes, pronunciation)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        [
-            (
-                english, canonicalize_faeric_spelling(faeric),
-                normalize_english(english), normalize_faeric(faeric), pos, notes,
-                pronunciation_for_faeric(faeric)
+    source_lexicon_version = db.execute(
+        "SELECT value FROM app_metadata WHERE key = 'source_lexicon_version'"
+    ).fetchone()
+    lexicon_already_populated = db.execute(
+        "SELECT EXISTS(SELECT 1 FROM lexicon_entries)"
+    ).fetchone()[0]
+    new_source_entries = 0
+    if source_lexicon_version is None:
+        # Bootstrap the lexicon once for an empty database. Existing databases
+        # are treated as authoritative so prior user edits and deletions stay.
+        if not lexicon_count_already_initialized and not lexicon_already_populated:
+            source_lexicon_change_start = db.total_changes
+            db.executemany(
+                """INSERT OR IGNORE INTO lexicon_entries
+                   (english, faeric, english_norm, faeric_norm, part_of_speech, notes, pronunciation)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    (
+                        english, canonicalize_faeric_spelling(faeric),
+                        normalize_english(english), normalize_faeric(faeric), pos, notes,
+                        pronunciation_for_faeric(faeric)
+                    )
+                    for english, faeric, pos, pronunciation, notes in SOURCE_LEXICON
+                ],
             )
-            for english, faeric, pos, pronunciation, notes in SOURCE_LEXICON
-        ],
-    )
-    new_source_entries = db.total_changes - source_lexicon_change_start
+            new_source_entries = db.total_changes - source_lexicon_change_start
+        db.execute(
+            "INSERT OR REPLACE INTO app_metadata(key, value) "
+            "VALUES ('source_lexicon_version', '1')"
+        )
+    legacy_negation = db.execute(
+        """SELECT id FROM lexicon_entries
+           WHERE english_norm = 'not' AND faeric_norm = 'km'
+             AND part_of_speech = 'negation' ORDER BY id LIMIT 1"""
+    ).fetchone()
+    if legacy_negation is not None:
+        new_negation = db.execute(
+            """SELECT id FROM lexicon_entries
+               WHERE english_norm = 'not' AND faeric_norm = 'zun'
+                 AND part_of_speech = 'negation' LIMIT 1"""
+        ).fetchone()
+        if new_negation is not None:
+            db.execute("DELETE FROM lexicon_entries WHERE id = ?", (legacy_negation["id"],))
+            db.execute(
+                "UPDATE app_metadata SET value = "
+                "CAST(MAX(0, CAST(value AS INTEGER) - 1) AS TEXT) "
+                "WHERE key = 'lexicon_entry_count'"
+            )
+        else:
+            db.execute(
+                """UPDATE lexicon_entries
+                   SET faeric = 'zun', faeric_norm = 'zun',
+                       pronunciation = ? WHERE id = ?""",
+                (pronunciation_for_faeric("zun"), legacy_negation["id"]),
+            )
     for tense, prefix, suffix, description in SOURCE_CONJUGATIONS:
         db.execute(
             """INSERT INTO language_rules
@@ -604,6 +719,55 @@ def initialize_db():
             "WHERE key = 'lexicon_entry_count'",
             (new_source_entries,),
         )
+
+    conjugation_boundary_migration = db.execute(
+        "SELECT value FROM app_metadata WHERE key = 'conjugation_boundary_migration'"
+    ).fetchone()
+    if conjugation_boundary_migration is None or conjugation_boundary_migration["value"] != "2":
+        boundary_migration_complete = True
+        generated_forms = db.execute(
+            """SELECT id, english, english_norm, faeric, notes
+               FROM lexicon_entries WHERE part_of_speech = 'verb form'
+                 AND notes LIKE 'Generated % form of %'"""
+        ).fetchall()
+        for generated in generated_forms:
+            match = re.fullmatch(
+                r"Generated (past|future) form of (.+)", generated["notes"], re.IGNORECASE
+            )
+            if match is None:
+                continue
+            tense, root_english = match.groups()
+            root = db.execute(
+                """SELECT faeric FROM lexicon_entries
+                   WHERE english_norm = ? AND part_of_speech = 'verb' ORDER BY id LIMIT 1""",
+                (normalize_english(root_english),),
+            ).fetchone()
+            if root is None:
+                continue
+            suffix = "n" if tense.casefold() == "past" else "m"
+            updated_faeric = faeric_conjugation_form(root["faeric"], suffix)
+            updated_norm = normalize_faeric(updated_faeric)
+            collision = db.execute(
+                """SELECT id FROM lexicon_entries
+                   WHERE english_norm = ? AND faeric_norm = ? AND id != ?""",
+                (generated["english_norm"], updated_norm, generated["id"]),
+            ).fetchone()
+            if collision is not None:
+                boundary_migration_complete = False
+                continue
+            db.execute(
+                """UPDATE lexicon_entries SET faeric = ?, faeric_norm = ?, pronunciation = ?
+                   WHERE id = ?""",
+                (
+                    updated_faeric, updated_norm,
+                    pronunciation_for_faeric(updated_faeric), generated["id"],
+                ),
+            )
+        if boundary_migration_complete:
+            db.execute(
+                "INSERT OR REPLACE INTO app_metadata(key, value) "
+                "VALUES ('conjugation_boundary_migration', '2')"
+            )
 
     verb_suggestion_version = db.execute(
         "SELECT value FROM app_metadata WHERE key = 'verb_suggestion_version'"
@@ -630,7 +794,17 @@ def initialize_db():
     db.close()
 
 
-def english_verb_form(lemma, tense):
+def english_verb_form(lemma, tense, subject=""):
+    normalized_lemma = normalize_english(lemma)
+    subject = normalize_english(subject)
+    if normalized_lemma == "be":
+        singular_be = subject in {"i", "he", "she", "it"}
+        if tense == "past":
+            return "was" if singular_be else "were"
+        if tense == "present":
+            return "am" if subject == "i" else "is" if subject in {"he", "she", "it"} else "are"
+    if normalized_lemma == "have" and tense == "present":
+        return "has" if subject in {"he", "she", "it"} else "have"
     if tense == "past":
         if lemma in IRREGULAR_PAST_FORMS:
             return IRREGULAR_PAST_FORMS[lemma]
@@ -644,11 +818,208 @@ def english_verb_form(lemma, tense):
     return lemma
 
 
+def english_completed_form(lemma, subject):
+    normalized = normalize_english(lemma)
+    participle = IRREGULAR_PARTICIPLE_FORMS.get(normalized)
+    if participle is None:
+        participle = english_verb_form(lemma, "past", subject)
+    auxiliary = "has" if normalize_english(subject) in {"he", "she", "it"} else "have"
+    return f"{auxiliary} {participle}"
+
+
+def english_passive_form(lemma, subject):
+    normalized_subject = normalize_english(subject)
+    if normalized_subject == "i":
+        auxiliary = "am"
+    elif normalized_subject in {"he", "she", "it"}:
+        auxiliary = "is"
+    else:
+        auxiliary = "are"
+    normalized_lemma = normalize_english(lemma)
+    participle = IRREGULAR_PARTICIPLE_FORMS.get(normalized_lemma)
+    if participle is None:
+        participle = english_verb_form(lemma, "past", subject)
+    return f"{auxiliary} {participle}"
+
+
+def english_negative_conjugation_form(lemma, tense, subject):
+    subject_key = normalize_english(subject)
+    if tense == "ongoing":
+        positive = english_progressive_form(lemma, subject)
+        auxiliary, remainder = positive.split(" ", 1)
+        return f"{subject} {auxiliary} not {remainder}"
+    if tense == "completed":
+        positive = english_completed_form(lemma, subject)
+        auxiliary, remainder = positive.split(" ", 1)
+        return f"{subject} {auxiliary} not {remainder}"
+    if tense == "passive":
+        positive = english_passive_form(lemma, subject)
+        auxiliary, remainder = positive.split(" ", 1)
+        return f"{subject} {auxiliary} not {remainder}"
+    if normalize_english(lemma) == "be":
+        auxiliary = english_verb_form(lemma, tense, subject)
+        return f"{subject} {auxiliary} not"
+    if tense == "past":
+        return f"{subject} did not {lemma}"
+    if tense == "future":
+        return f"{subject} will not {lemma}"
+    auxiliary = "does" if subject_key in {"he", "she", "it"} else "do"
+    return f"{subject} {auxiliary} not {lemma}"
+
+
+def english_noun_lemma_candidates(word):
+    """Return likely singular noun forms for an English plural."""
+    normalized = normalize_english(word)
+    candidates = []
+    irregular = IRREGULAR_PLURAL_TO_SINGULAR.get(normalized)
+    if irregular:
+        candidates.append(irregular)
+    if normalized.endswith("ies") and len(normalized) > 3:
+        candidates.append(normalized[:-3] + "y")
+    if normalized.endswith("ves") and len(normalized) > 3:
+        candidates.extend((normalized[:-3] + "f", normalized[:-3] + "fe"))
+    if normalized.endswith("es") and len(normalized) > 2:
+        candidates.append(normalized[:-2])
+    if normalized.endswith("s") and len(normalized) > 1:
+        candidates.append(normalized[:-1])
+    return list(dict.fromkeys(candidates))
+
+
+def english_plural_form(noun):
+    """Form a common English plural for a known Faeric noun lemma."""
+    normalized = normalize_english(noun)
+    if normalized in IRREGULAR_SINGULAR_TO_PLURAL:
+        plural = IRREGULAR_SINGULAR_TO_PLURAL[normalized]
+    elif len(normalized) > 1 and normalized.endswith("y") and normalized[-2] not in "aeiou":
+        plural = noun[:-1] + "ies"
+    elif normalized.endswith(("s", "x", "z", "ch", "sh")):
+        plural = noun + "es"
+    else:
+        plural = noun + "s"
+    if noun[:1].isupper():
+        plural = plural[:1].upper() + plural[1:]
+    return plural
+
+
+def english_gerund_lemma_candidates(word):
+    """Return likely English verb lemmas for an -ing form."""
+    normalized = normalize_english(word)
+    candidates = []
+    irregular = IRREGULAR_GERUND_TO_VERB.get(normalized)
+    if irregular:
+        candidates.append(irregular)
+    if normalized.endswith("ing") and len(normalized) > 3:
+        stem = normalized[:-3]
+        candidates.extend((stem, stem + "e"))
+        if len(stem) > 1 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+        if stem.endswith("y"):
+            candidates.append(stem[:-1] + "ie")
+    return list(dict.fromkeys(candidates))
+
+
+def find_english_gerund_verb(word, verb_entries):
+    for lemma in english_gerund_lemma_candidates(word):
+        match = next((row for row in verb_entries if row["english_norm"] == lemma), None)
+        if match is not None:
+            return match
+    return None
+
+
+def english_participle_lemma_candidates(word):
+    normalized = normalize_english(word)
+    candidates = []
+    irregular = IRREGULAR_PARTICIPLE_TO_VERB.get(normalized)
+    if irregular:
+        candidates.append(irregular)
+    if normalized.endswith("ed"):
+        stem = normalized[:-2]
+        candidates.extend((stem, stem + "e", normalized[:-1]))
+        if len(stem) > 1 and stem[-1] == stem[-2]:
+            candidates.append(stem[:-1])
+        if stem.endswith("i"):
+            candidates.append(stem[:-1] + "y")
+    return list(dict.fromkeys(candidates))
+
+
+def find_english_participle_verb(word, verb_entries):
+    for lemma in english_participle_lemma_candidates(word):
+        match = next((row for row in verb_entries if row["english_norm"] == lemma), None)
+        if match is not None:
+            return match
+    return None
+
+
+def english_gerund_form(lemma):
+    normalized = normalize_english(lemma)
+    if normalized in IRREGULAR_GERUND_FORMS:
+        return IRREGULAR_GERUND_FORMS[normalized]
+    if normalized.endswith("ie"):
+        return lemma[:-2] + "ying"
+    if normalized.endswith("e") and not normalized.endswith("ee"):
+        return lemma[:-1] + "ing"
+    if (
+        len(normalized) <= 4
+        and re.search(r"[^aeiou][aeiou][bcdfghjklmnpqrstvz]$", normalized)
+        and not normalized.endswith(("w", "x", "y"))
+    ):
+        return lemma + lemma[-1] + "ing"
+    return lemma + "ing"
+
+
+def english_progressive_form(lemma, subject):
+    subject = normalize_english(subject)
+    auxiliary = "am" if subject == "i" else "is" if subject in {"he", "she", "it"} else "are"
+    return f"{auxiliary} {english_gerund_form(lemma)}"
+
+
+def english_word_has_noun_entry(word, words):
+    normalized = normalize_english(word)
+    if any(row["part_of_speech"] == "noun" for row in words.get(normalized, [])):
+        return True
+    return any(
+        row["part_of_speech"] == "noun"
+        for lemma in english_noun_lemma_candidates(word)
+        for row in words.get(lemma, [])
+    )
+
+
+def her_is_possessive_determiner(pieces, piece_index, words):
+    """Recognize 'her' before a known noun, optionally with one adjective."""
+    next_index = piece_index + 1
+    while next_index < len(pieces) and pieces[next_index].isspace():
+        next_index += 1
+    if next_index >= len(pieces) or not pieces[next_index].isalnum():
+        return False
+    next_word = pieces[next_index]
+    if english_word_has_noun_entry(next_word, words):
+        return True
+    adjective_rows = words.get(normalize_english(next_word), [])
+    if not any(row["part_of_speech"] == "adjective" for row in adjective_rows):
+        return False
+    noun_index = next_index + 1
+    while noun_index < len(pieces) and pieces[noun_index].isspace():
+        noun_index += 1
+    return (
+        noun_index < len(pieces)
+        and pieces[noun_index].isalnum()
+        and english_word_has_noun_entry(pieces[noun_index], words)
+    )
+
+
 def find_english_verb(word, verb_entries, allow_past=False):
     normalized = word.casefold()
     for row in verb_entries:
         if normalized == row["english_norm"]:
             return row, "present"
+    if normalized in ENGLISH_BE_FORMS:
+        match = next((row for row in verb_entries if row["english_norm"] == "be"), None)
+        if match is not None:
+            return match, ENGLISH_BE_FORMS[normalized]
+    if normalized in ENGLISH_HAVE_FORMS:
+        match = next((row for row in verb_entries if row["english_norm"] == "have"), None)
+        if match is not None:
+            return match, ENGLISH_HAVE_FORMS[normalized]
     if allow_past and normalized.endswith("s"):
         present_candidates = [normalized[:-1]]
         if normalized.endswith("es"):
@@ -680,6 +1051,12 @@ def english_verb_lookup_candidates(word):
     """Return likely English lemmas needed to recognize common inflections."""
     normalized = normalize_english(word)
     candidates = {normalized}
+    if normalized in ENGLISH_BE_FORMS:
+        candidates.add("be")
+    if normalized in ENGLISH_HAVE_FORMS:
+        candidates.add("have")
+    if normalized in IRREGULAR_PARTICIPLE_TO_VERB:
+        candidates.add(IRREGULAR_PARTICIPLE_TO_VERB[normalized])
     if normalized.endswith("s"):
         candidates.add(normalized[:-1])
         if normalized.endswith("es"):
@@ -708,6 +1085,15 @@ def rewrite_english_possessives(text):
     return ENGLISH_POSSESSIVE_RE.sub(reorder, text)
 
 
+def expand_english_negation_contractions(text):
+    def expand(match):
+        contraction = match.group(0).replace("’", "'").casefold()
+        expanded = ENGLISH_NEGATION_CONTRACTIONS[contraction]
+        return expanded.capitalize() if match.group(0)[:1].isupper() else expanded
+
+    return ENGLISH_NEGATION_CONTRACTION_RE.sub(expand, text)
+
+
 def candidate_lexicon_keys(text, direction, rules):
     """Build bounded lookup keys from the input, including possible phrases."""
     pieces = TOKEN_RE.findall(text)
@@ -725,10 +1111,16 @@ def candidate_lexicon_keys(text, direction, rules):
             if pronoun_alias:
                 keys.add(normalize_english(pronoun_alias[0]))
             keys.update(english_verb_lookup_candidates(word))
+            keys.update(english_gerund_lemma_candidates(word))
+            keys.update(english_participle_lemma_candidates(word))
             keys.update(
                 lemma for lemma, _degree in english_adjective_lemma_candidates(word)
             )
         else:
+            # The final x glottal-stop plural marker is stripped during reverse
+            # lookup so the singular noun entry is available to the translator.
+            if normalized_word.endswith("x") and len(normalized_word) > 1:
+                keys.add(normalized_word[:-1])
             for _degree, _source_suffix, target_suffix in ADJECTIVE_DEGREE_SUFFIXES:
                 if normalized_word.endswith(target_suffix) and len(normalized_word) > len(target_suffix):
                     keys.add(normalized_word[:-len(target_suffix)])
@@ -820,7 +1212,9 @@ def lookup_entries_for_translation(db, text, direction, rules, conjugations):
             normalized = normalize_faeric(piece)
             for pronoun in pronouns:
                 for rule in conjugations:
-                    prefix = normalize_faeric(rule["prefix"] + pronoun["faeric"])
+                    prefix = normalize_faeric(
+                        faeric_conjugation_form(rule["prefix"], pronoun["faeric"])
+                    )
                     suffix = normalize_faeric(rule["suffix"])
                     if normalized.startswith(prefix) and (not suffix or normalized.endswith(suffix)):
                         suffix_length = len(suffix) if suffix else 0
@@ -828,6 +1222,8 @@ def lookup_entries_for_translation(db, text, direction, rules, conjugations):
                         verb_key = normalized[len(prefix):end]
                         if verb_key:
                             keys.add(verb_key)
+                            if verb_key.endswith("x"):
+                                keys.add(verb_key[:-1])
 
     entries = fetch_lexicon_entries(db, field, keys)
     if pronouns:
@@ -1185,8 +1581,8 @@ def suggest_unadded_verb_forms(text, entries, conjugations):
         english_norm = normalize_english(english_form)
         if english_norm in words or english_norm in suggested_forms:
             return
-        faeric_form = canonicalize_faeric_spelling(
-            rule["prefix"] + verb["faeric"] + rule["suffix"]
+        faeric_form = faeric_conjugation_form(
+            rule["prefix"], verb["faeric"], rule["suffix"]
         )
         suggestions.append({
             "english": english_form,
@@ -1300,8 +1696,8 @@ def suggest_verb_forms_from_unknown_roots(
             return
 
         root_faeric = root_suggestion["faeric"]
-        conjugated_faeric = canonicalize_faeric_spelling(
-            rule["prefix"] + root_faeric + rule["suffix"]
+        conjugated_faeric = faeric_conjugation_form(
+            rule["prefix"], root_faeric, rule["suffix"]
         )
         suggestions.append({
             "english": english_form,
@@ -1359,6 +1755,12 @@ def suggest_verb_forms_from_unknown_roots(
     return suggestions, suppressed_unknowns, attempted_online_lookup
 
 
+def next_nonspace_index(pieces, index):
+    while index < len(pieces) and pieces[index].isspace():
+        index += 1
+    return index
+
+
 def translate_text(text, direction, entries, rules, conjugations):
     """Translate vocabulary and apply configured affix and conjugation rules."""
     forward = direction == "en_to_fae"
@@ -1384,6 +1786,7 @@ def translate_text(text, direction, entries, rules, conjugations):
     translated = []
     pronunciation_pieces = []
     unknown = []
+    negative_conjugated_forms = {}
 
     if forward:
         # Apply the source document's pronoun + verb conjugation to simple
@@ -1397,21 +1800,106 @@ def translate_text(text, direction, entries, rules, conjugations):
             pronouns = words.get(normalize_english(piece), []) if piece.isalnum() else []
             pronoun = next((row for row in pronouns if row["part_of_speech"] == "pronoun"), None)
             if pronoun is not None:
-                j = index + 1
-                while j < len(raw_pieces) and raw_pieces[j].isspace():
-                    j += 1
+                j = next_nonspace_index(raw_pieces, index + 1)
                 tense = "present"
-                if j < len(raw_pieces) and raw_pieces[j].casefold() == "will":
-                    tense = "future"
-                    j += 1
-                    while j < len(raw_pieces) and raw_pieces[j].isspace():
-                        j += 1
-                if j < len(raw_pieces) and raw_pieces[j].isalnum():
-                    verb, detected_tense = find_english_verb(
-                        raw_pieces[j], verb_entries, allow_past=(tense == "present")
+                verb = None
+                detected_tense = None
+                negative = False
+                advance_index = j
+                auxiliary = raw_pieces[j].casefold() if j < len(raw_pieces) else ""
+
+                if auxiliary in {"do", "does", "did"}:
+                    verb_index = next_nonspace_index(raw_pieces, j + 1)
+                    if verb_index < len(raw_pieces) and raw_pieces[verb_index].casefold() == "not":
+                        negative = True
+                        verb_index = next_nonspace_index(raw_pieces, verb_index + 1)
+                    if verb_index < len(raw_pieces) and raw_pieces[verb_index].isalnum():
+                        verb = find_english_verb(raw_pieces[verb_index], verb_entries)[0]
+                        if verb is not None:
+                            tense = "past" if auxiliary == "did" else "present"
+                            j = verb_index
+                            advance_index = j
+                elif auxiliary in {"am", "is", "are", "was", "were"}:
+                    auxiliary_index = j
+                    gerund_index = next_nonspace_index(raw_pieces, j + 1)
+                    negative_index = None
+                    if gerund_index < len(raw_pieces) and raw_pieces[gerund_index].casefold() == "not":
+                        negative = True
+                        negative_index = gerund_index
+                        gerund_index = next_nonspace_index(raw_pieces, gerund_index + 1)
+                    progressive_verb = (
+                        find_english_gerund_verb(raw_pieces[gerund_index], verb_entries)
+                        if gerund_index < len(raw_pieces)
+                        and raw_pieces[gerund_index].isalnum()
+                        else None
                     )
+                    passive_verb = (
+                        find_english_participle_verb(raw_pieces[gerund_index], verb_entries)
+                        if gerund_index < len(raw_pieces)
+                        and raw_pieces[gerund_index].isalnum()
+                        else None
+                    )
+                    if progressive_verb is not None:
+                        tense = "ongoing"
+                        j = gerund_index
+                        verb = progressive_verb
+                        detected_tense = "ongoing"
+                        advance_index = j
+                    elif passive_verb is not None:
+                        tense = "passive"
+                        j = gerund_index
+                        verb = passive_verb
+                        detected_tense = "passive"
+                        advance_index = j
+                    else:
+                        verb, detected_tense = find_english_verb(
+                            raw_pieces[auxiliary_index], verb_entries
+                        )
+                        tense = detected_tense or "present"
+                        advance_index = negative_index if negative_index is not None else auxiliary_index
+                elif auxiliary in ENGLISH_HAVE_FORMS:
+                    auxiliary_index = j
+                    participle_index = next_nonspace_index(raw_pieces, j + 1)
+                    negative_index = None
+                    if participle_index < len(raw_pieces) and raw_pieces[participle_index].casefold() == "not":
+                        negative = True
+                        negative_index = participle_index
+                        participle_index = next_nonspace_index(raw_pieces, participle_index + 1)
+                    completed_verb = (
+                        find_english_participle_verb(
+                            raw_pieces[participle_index], verb_entries
+                        )
+                        if participle_index < len(raw_pieces)
+                        and raw_pieces[participle_index].isalnum()
+                        else None
+                    )
+                    if completed_verb is not None:
+                        tense = "completed"
+                        j = participle_index
+                        verb = completed_verb
+                        detected_tense = "completed"
+                        advance_index = j
+                    else:
+                        verb, detected_tense = find_english_verb(
+                            raw_pieces[auxiliary_index], verb_entries
+                        )
+                        tense = detected_tense or "present"
+                        advance_index = negative_index if negative_index is not None else auxiliary_index
+                elif auxiliary == "will":
+                    tense = "future"
+                    verb_index = next_nonspace_index(raw_pieces, j + 1)
+                    if verb_index < len(raw_pieces) and raw_pieces[verb_index].casefold() == "not":
+                        negative = True
+                        verb_index = next_nonspace_index(raw_pieces, verb_index + 1)
+                    j = verb_index
+                    advance_index = j
+                if j < len(raw_pieces) and raw_pieces[j].isalnum():
+                    if verb is None:
+                        verb, detected_tense = find_english_verb(
+                            raw_pieces[j], verb_entries, allow_past=(tense == "present")
+                        )
                     if verb is not None:
-                        if tense == "present":
+                        if tense == "present" and detected_tense is not None:
                             tense = detected_tense
                         conjugation = next(
                             (rule for rule in conjugations if rule["tense"] == tense), None
@@ -1419,30 +1907,27 @@ def translate_text(text, direction, entries, rules, conjugations):
                         if conjugation is not None:
                             pronoun_entry = preferred_entry(pronouns, direction)
                             faeric_pronoun = pronoun_entry["faeric"]
-                            form = canonicalize_faeric_spelling(
-                                conjugation["prefix"]
-                                + faeric_pronoun
-                                + verb["faeric"]
-                                + conjugation["suffix"]
+                            if negative:
+                                negation_rows = [
+                                    row for row in words.get("not", [])
+                                    if row["part_of_speech"] == "negation"
+                                ]
+                                if negation_rows:
+                                    translated.append(negation_rows[0]["faeric"])
+                                    translated.append(" ")
+                            form = faeric_conjugation_form(
+                                conjugation["prefix"],
+                                faeric_pronoun,
+                                verb["faeric"],
+                                conjugation["suffix"],
                             )
                             translated.append(form)
                             form_key = normalize_faeric(form)
                             generated_forms.add(form_key)
-                            pronunciation_parts = []
-                            if conjugation["prefix"]:
-                                pronunciation_parts.append(
-                                    pronunciation_for_affix(conjugation["prefix"])
-                                )
-                            pronunciation_parts.append(
-                                pronunciation_for_component(pronoun_entry)
-                            )
-                            pronunciation_parts.append(pronunciation_for_component(verb))
-                            if conjugation["suffix"]:
-                                pronunciation_parts.append(
-                                    pronunciation_for_affix(conjugation["suffix"])
-                                )
-                            generated_pronunciations[form_key] = "".join(pronunciation_parts).lower()
-                            index = j + 1
+                            generated_pronunciations[form_key] = pronunciation_for_faeric(
+                                form
+                            ).lower()
+                            index = advance_index + 1
                             continue
             translated.append(piece)
             index += 1
@@ -1453,6 +1938,7 @@ def translate_text(text, direction, entries, rules, conjugations):
     else:
         raw_pieces = TOKEN_RE.findall(text)
         conjugated_forms = {}
+        negative_conjugated_forms = {}
         # Recognize the source conjugation templates in reverse.
         for piece in raw_pieces:
             if not piece.isalnum():
@@ -1461,16 +1947,39 @@ def translate_text(text, direction, entries, rules, conjugations):
             for pronoun in pronoun_entries:
                 for verb in verb_entries:
                     for rule in conjugations:
-                        form = (
-                            rule["prefix"]
-                            + pronoun["faeric"]
-                            + verb["faeric"]
-                            + rule["suffix"]
+                        form = faeric_conjugation_form(
+                            rule["prefix"],
+                            pronoun["faeric"],
+                            verb["faeric"],
+                            rule["suffix"],
                         )
                         form = normalize_faeric(form)
                         if normalized == form:
-                            english_verb = english_verb_form(verb["english"], rule["tense"])
-                            conjugated_forms[normalized] = pronoun["english"] + " " + english_verb
+                            english_subject = pronoun["english"]
+                            if english_subject == "they (singular)":
+                                english_subject = "they"
+                            if rule["tense"] == "ongoing":
+                                english_verb = english_progressive_form(
+                                    verb["english"], english_subject
+                                )
+                            elif rule["tense"] == "completed":
+                                english_verb = english_completed_form(
+                                    verb["english"], english_subject
+                                )
+                            elif rule["tense"] == "passive":
+                                english_verb = english_passive_form(
+                                    verb["english"], english_subject
+                                )
+                            else:
+                                english_verb = english_verb_form(
+                                    verb["english"], rule["tense"], english_subject
+                                )
+                            conjugated_forms[normalized] = english_subject + " " + english_verb
+                            negative_conjugated_forms[normalized] = (
+                                english_negative_conjugation_form(
+                                    verb["english"], rule["tense"], english_subject
+                                )
+                            )
                             break
                     if normalized in conjugated_forms:
                         break
@@ -1494,7 +2003,10 @@ def translate_text(text, direction, entries, rules, conjugations):
     else:
         pieces = TOKEN_RE.findall(source_text)
 
+    consumed_pieces = set()
     for piece_index, piece in enumerate(pieces):
+        if piece_index in consumed_pieces:
+            continue
         if not piece or piece.isspace() or not any(char.isalnum() for char in piece):
             translated.append(piece)
             if forward:
@@ -1538,6 +2050,16 @@ def translate_text(text, direction, entries, rules, conjugations):
             continue
 
         normalized = normalize_english(piece) if forward else normalize_faeric(piece)
+        if not forward and any(
+            row["part_of_speech"] == "negation" for row in words.get(normalized, [])
+        ):
+            next_index = next_nonspace_index(pieces, piece_index + 1)
+            if next_index < len(pieces):
+                next_normalized = normalize_faeric(pieces[next_index])
+                if next_normalized in negative_conjugated_forms:
+                    translated.append(negative_conjugated_forms[next_normalized])
+                    consumed_pieces.update(range(piece_index + 1, next_index + 1))
+                    continue
         if forward and normalize_faeric(piece) in conjugated_forms:
             translated.append(piece)
             pronunciation_pieces.append(
@@ -1548,6 +2070,21 @@ def translate_text(text, direction, entries, rules, conjugations):
             translated.append(conjugated_forms[normalized])
             continue
         candidates = words.get(normalized, [])
+        if forward and normalized == "her":
+            if her_is_possessive_determiner(pieces, piece_index, words):
+                possessive_rows = [
+                    row for row in candidates
+                    if row["part_of_speech"] == "possessive"
+                ]
+                if possessive_rows:
+                    candidates = possessive_rows
+            else:
+                object_pronoun_rows = [
+                    row for row in words.get("she", [])
+                    if row["part_of_speech"] == "pronoun"
+                ]
+                if object_pronoun_rows:
+                    candidates = object_pronoun_rows
         result = None
         result_pronunciation = None
         if candidates:
@@ -1558,6 +2095,26 @@ def translate_text(text, direction, entries, rules, conjugations):
             else:
                 # Keep real homonyms visible instead of silently choosing one.
                 result = " / ".join(dict.fromkeys(row[target_key] for row in candidates))
+        if result is None and forward:
+            for lemma in english_noun_lemma_candidates(piece):
+                noun_rows = [
+                    row for row in words.get(lemma, [])
+                    if row["part_of_speech"] == "noun"
+                ]
+                if noun_rows:
+                    chosen = noun_rows[0]
+                    result = canonicalize_faeric_spelling(chosen[target_key] + "x")
+                    result_pronunciation = pronunciation_for_faeric(result)
+                    break
+        if result is None and not forward and normalized.endswith("x"):
+            noun_rows = [
+                row for row in words.get(normalized[:-1], [])
+                if row["part_of_speech"] == "noun"
+            ]
+            if noun_rows:
+                result = " / ".join(
+                    dict.fromkeys(english_plural_form(row["english"]) for row in noun_rows)
+                )
         if result is None and forward:
             target_suffixes = {
                 degree: target_suffix
@@ -1751,8 +2308,8 @@ def translate():
                     elif max(len(english), len(faeric), len(root_english), len(root_faeric)) > 120:
                         message = "Keep each English and Faeric word to 120 characters or fewer."
                     else:
-                        derived_faeric = canonicalize_faeric_spelling(
-                            rule["prefix"] + root_faeric + rule["suffix"]
+                        derived_faeric = faeric_conjugation_form(
+                            rule["prefix"], root_faeric, rule["suffix"]
                         )
                         before = db.total_changes
                         for entry_english, entry_faeric, part_of_speech, notes in (
@@ -1813,8 +2370,50 @@ def translate():
                     else:
                         message = f"That Faeric form for “{english}” is already in the dictionary."
 
+            if action == "switch_direction":
+                starting_direction = direction
+                starting_input = (
+                    expand_english_negation_contractions(
+                        rewrite_english_possessives(original)
+                    )
+                    if starting_direction == "en_to_fae"
+                    else canonicalize_faeric_spelling(original)
+                )
+                starting_rules = db.execute(
+                    "SELECT * FROM language_rules WHERE enabled = 1 AND kind = 'suffix' ORDER BY id"
+                ).fetchall()
+                starting_suffix_field = (
+                    "source_suffix" if starting_direction == "en_to_fae" else "target_suffix"
+                )
+                starting_rules = sorted(
+                    starting_rules,
+                    key=lambda rule: len(rule[starting_suffix_field]),
+                    reverse=True,
+                )
+                starting_conjugations = db.execute(
+                    "SELECT * FROM language_rules WHERE enabled = 1 AND kind = 'conjugation'"
+                ).fetchall()
+                starting_entries = lookup_entries_for_translation(
+                    db, starting_input, starting_direction,
+                    starting_rules, starting_conjugations,
+                )
+                swapped_text, switch_unknown, _ = translate_text(
+                    starting_input, starting_direction,
+                    starting_entries, starting_rules, starting_conjugations,
+                )
+                if switch_unknown:
+                    message = (
+                        "Some words were not found, so I kept the current direction. "
+                        "Resolve the missing words before switching."
+                    )
+                else:
+                    original = swapped_text
+                    direction = "fae_to_en" if starting_direction == "en_to_fae" else "en_to_fae"
+
             translation_input = (
-                rewrite_english_possessives(original)
+                expand_english_negation_contractions(
+                    rewrite_english_possessives(original)
+                )
                 if direction == "en_to_fae"
                 else canonicalize_faeric_spelling(original)
             )

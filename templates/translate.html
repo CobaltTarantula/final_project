@@ -9,7 +9,7 @@
       <span>Translate</span>
       <input type="hidden" id="direction" name="direction" value="{{ direction }}">
       <span id="direction-name" aria-live="polite">{% if direction == 'en_to_fae' %}English → Faeric{% else %}Faeric → English{% endif %}</span>
-      <button class="swap-direction" id="swap-direction" type="button" aria-label="Switch translation direction" aria-pressed="{% if direction == 'fae_to_en' %}true{% else %}false{% endif %}">⇄ Switch</button>
+      <button class="swap-direction" id="swap-direction" name="action" value="switch_direction" type="submit" aria-label="Switch translation direction" aria-pressed="{% if direction == 'fae_to_en' %}true{% else %}false{% endif %}">⇄ Switch</button>
     </div>
     <div class="language-panels">
       <label class="language-box" for="text">
@@ -98,37 +98,6 @@
       {% endfor %}
     {% else %}<p class="empty-state">Your saved translations will show up here.</p>{% endif %}
   </section>
-  <script>
-    (() => {
-      const direction = document.getElementById("direction");
-      const switchButton = document.getElementById("swap-direction");
-      const directionName = document.getElementById("direction-name");
-      const sourceLabel = document.getElementById("source-language-label");
-      const targetLabel = document.getElementById("target-language-label");
-      const sourceText = document.getElementById("text");
-      const output = document.getElementById("translation-content");
-
-      switchButton.addEventListener("click", () => {
-        const toFaeric = direction.value === "fae_to_en";
-        direction.value = toFaeric ? "en_to_fae" : "fae_to_en";
-        const sourceLanguage = toFaeric ? "English" : "Faeric";
-        const targetLanguage = toFaeric ? "Faeric" : "English";
-        sourceLabel.textContent = sourceLanguage;
-        targetLabel.textContent = targetLanguage;
-        directionName.textContent = `${sourceLanguage} → ${targetLanguage}`;
-        sourceText.placeholder = toFaeric
-          ? "Type an English word or short sentence…"
-          : "Type Faeric runes or Latin transliteration…";
-        sourceText.classList.toggle("faeric-text", !toFaeric);
-        switchButton.setAttribute("aria-pressed", String(!toFaeric));
-
-        const placeholder = document.createElement("p");
-        placeholder.className = "placeholder-result";
-        placeholder.textContent = "Your translation will appear here.";
-        output.replaceChildren(placeholder);
-      });
-    })();
-  </script>
   {% if suggestions %}
     <script>
       (() => {
@@ -150,6 +119,22 @@
           const canonicalFaeric = (value) => value
             .replace(/[’‘']/g, "x")
             .replace(/[roalh]/g, (rune) => rune.toUpperCase());
+          const isConsonant = (rune) => /^[a-z]$/i.test(rune) && !/[aeioux]/i.test(rune);
+          const joinConjugation = (...parts) => {
+            let joined = "";
+            parts.map(canonicalFaeric).filter(Boolean).forEach((part) => {
+              const left = joined[joined.length - 1];
+              const right = part[0];
+              const leftLower = left && left.toLowerCase();
+              const rightLower = right.toLowerCase();
+              const clash = leftLower && leftLower === rightLower
+                || leftLower === "k" && rightLower === "m"
+                || leftLower === "m" && rightLower === "n";
+              if (left && isConsonant(left) && isConsonant(right) && clash) joined += "x";
+              joined += part;
+            });
+            return canonicalFaeric(joined);
+          };
           const pronounce = (value) => value.split(/(\s+)/).map((part) => {
               if (!part || /^\s+$/.test(part)) return part;
               if (part.length === 1 && part !== "x" && runeNames[part]) return runeNames[part];
@@ -159,7 +144,7 @@
           const refreshPronunciation = () => {
             if (rootInput) {
               rootInput.value = canonicalFaeric(rootInput.value);
-              faericInput.value = canonicalFaeric(`${prefix}${rootInput.value}${suffix}`);
+              faericInput.value = joinConjugation(prefix, rootInput.value, suffix);
               rootTransliteration.textContent = transliterate(rootInput.value);
               form.querySelector(".suggestion-root-pronunciation").textContent = `Root pronunciation: ${pronounce(rootInput.value)}`;
             } else {

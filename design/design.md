@@ -64,7 +64,7 @@ Travel </br>
 * [x] Add edit button for dictionary entries
 * [x] Multiple English words mapping to one Faeric word
 * [x] Multiple Faeric words mapping to one English word
-* [ ] Dictionary search by Faeric pronunciation
+* [x] Dictionary search by Faeric pronunciation
 
 ### Artistic renders
 * Include options for rendering translations into cool pictures?
