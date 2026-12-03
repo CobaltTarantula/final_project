@@ -36,6 +36,13 @@ ENGLISH_NEGATION_CONTRACTION_RE = re.compile(
     r"weren['’]t|haven['’]t|hasn['’]t|hadn['’]t|won['’]t)\b",
     re.IGNORECASE,
 )
+ENGLISH_INVERTED_QUESTION_RE = re.compile(
+    r"^(?P<leading>\s*)(?:(?P<wh>who|what|when|where|why|how|which)\s+)?"
+    r"(?P<aux>do|does|did|will|am|is|are|was|were|have|has|had)\s+"
+    r"(?:(?P<negative_before>not)\s+)?"
+    r"(?P<subject>i|you|he|she|we|they)\b(?P<negative_after>\s+not\b)?(?P<rest>.*)$",
+    re.IGNORECASE,
+)
 NON_POSSESSIVE_CONTRACTION_OWNERS = {
     "he", "how", "it", "let", "she", "that", "there", "they", "we", "what",
     "when", "where", "which", "who", "why", "you",
@@ -1094,6 +1101,74 @@ def expand_english_negation_contractions(text):
     return ENGLISH_NEGATION_CONTRACTION_RE.sub(expand, text)
 
 
+def normalize_english_question_order(text):
+    """Reorder common English auxiliary questions for the subject-first parser."""
+    if not text.rstrip().endswith("?"):
+        return text
+    match = ENGLISH_INVERTED_QUESTION_RE.match(text)
+    if match is None:
+        return text
+    leading = match.group("leading") or ""
+    wh = match.group("wh")
+    auxiliary = match.group("aux")
+    subject = match.group("subject")
+    negative = match.group("negative_before") or match.group("negative_after") or ""
+    rest = match.group("rest")
+    prefix = f"{wh} " if wh else ""
+    negative_text = f" {negative}" if negative else ""
+    return f"{leading}{prefix}{subject} {auxiliary}{negative_text}{rest}"
+
+
+def english_question_conjugation_form(lemma, tense, subject):
+    """Render a translated Faeric conjugation as a natural English question."""
+    subject_key = normalize_english(subject)
+    if tense == "ongoing":
+        positive = english_progressive_form(lemma, subject)
+        auxiliary, remainder = positive.split(" ", 1)
+    elif tense == "completed":
+        positive = english_completed_form(lemma, subject)
+        auxiliary, remainder = positive.split(" ", 1)
+    elif tense == "passive":
+        positive = english_passive_form(lemma, subject)
+        auxiliary, remainder = positive.split(" ", 1)
+    elif normalize_english(lemma) == "be":
+        auxiliary = english_verb_form(lemma, tense, subject)
+        remainder = ""
+    elif tense == "past":
+        auxiliary, remainder = "did", lemma
+    elif tense == "future":
+        auxiliary, remainder = "will", lemma
+    else:
+        auxiliary = "does" if subject_key in {"he", "she", "it"} else "do"
+        remainder = lemma
+    return f"{auxiliary} {subject}" + (f" {remainder}" if remainder else "")
+
+
+def english_negative_question_conjugation_form(lemma, tense, subject):
+    """Render a negative Faeric conjugation as an English question."""
+    subject_key = normalize_english(subject)
+    if tense == "ongoing":
+        positive = english_progressive_form(lemma, subject)
+        auxiliary, remainder = positive.split(" ", 1)
+    elif tense == "completed":
+        positive = english_completed_form(lemma, subject)
+        auxiliary, remainder = positive.split(" ", 1)
+    elif tense == "passive":
+        positive = english_passive_form(lemma, subject)
+        auxiliary, remainder = positive.split(" ", 1)
+    elif normalize_english(lemma) == "be":
+        auxiliary = english_verb_form(lemma, tense, subject)
+        remainder = ""
+    elif tense == "past":
+        auxiliary, remainder = "did", lemma
+    elif tense == "future":
+        auxiliary, remainder = "will", lemma
+    else:
+        auxiliary = "does" if subject_key in {"he", "she", "it"} else "do"
+        remainder = lemma
+    return f"{auxiliary} {subject} not" + (f" {remainder}" if remainder else "")
+
+
 def candidate_lexicon_keys(text, direction, rules):
     """Build bounded lookup keys from the input, including possible phrases."""
     pieces = TOKEN_RE.findall(text)
@@ -1974,12 +2049,22 @@ def translate_text(text, direction, entries, rules, conjugations):
                                 english_verb = english_verb_form(
                                     verb["english"], rule["tense"], english_subject
                                 )
-                            conjugated_forms[normalized] = english_subject + " " + english_verb
-                            negative_conjugated_forms[normalized] = (
-                                english_negative_conjugation_form(
+                            if text.rstrip().endswith("?"):
+                                conjugated_forms[normalized] = english_question_conjugation_form(
                                     verb["english"], rule["tense"], english_subject
                                 )
-                            )
+                                negative_conjugated_forms[normalized] = (
+                                    english_negative_question_conjugation_form(
+                                        verb["english"], rule["tense"], english_subject
+                                    )
+                                )
+                            else:
+                                conjugated_forms[normalized] = english_subject + " " + english_verb
+                                negative_conjugated_forms[normalized] = (
+                                    english_negative_conjugation_form(
+                                        verb["english"], rule["tense"], english_subject
+                                    )
+                                )
                             break
                     if normalized in conjugated_forms:
                         break
@@ -2373,8 +2458,10 @@ def translate():
             if action == "switch_direction":
                 starting_direction = direction
                 starting_input = (
-                    expand_english_negation_contractions(
-                        rewrite_english_possessives(original)
+                    normalize_english_question_order(
+                        expand_english_negation_contractions(
+                            rewrite_english_possessives(original)
+                        )
                     )
                     if starting_direction == "en_to_fae"
                     else canonicalize_faeric_spelling(original)
@@ -2411,8 +2498,10 @@ def translate():
                     direction = "fae_to_en" if starting_direction == "en_to_fae" else "en_to_fae"
 
             translation_input = (
-                expand_english_negation_contractions(
-                    rewrite_english_possessives(original)
+                normalize_english_question_order(
+                    expand_english_negation_contractions(
+                        rewrite_english_possessives(original)
+                    )
                 )
                 if direction == "en_to_fae"
                 else canonicalize_faeric_spelling(original)
