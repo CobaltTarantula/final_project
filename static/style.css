@@ -41,6 +41,9 @@ textarea::placeholder, .placeholder-result { color: #8a948b; }
 .translation-result, .placeholder-result { margin: 4px 0; font-size: 18px; overflow-wrap: anywhere; }
 .pronunciation-result { display: flex; flex-direction: column; gap: 2px; margin: 3px 0 8px; color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
 .pronunciation-result .field-label { margin: 0; }
+.speech-button { align-self: flex-start; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--green); font-size: 12px; cursor: pointer; }
+.speech-button:hover { background: var(--green-soft); }
+.speech-note { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
 .field-hint, .unknown-note { margin: auto 0 0; color: var(--muted); font-size: 12px; }
 .unknown-note { color: #765b2d; }
 .suggestion-dialog { width: min(620px, calc(100vw - 32px)); max-height: 86vh; padding: 22px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); background: var(--paper); box-shadow: 0 22px 70px #17221940; }

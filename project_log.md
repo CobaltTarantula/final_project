@@ -36,5 +36,5 @@
 | 12/1/26 | Number page with runes, names, pronunciations, and a number system implemented | 3.0 |
 | 12/2/26 | Started Final Report, created collaboration doc (to be a pdf in the future) | 0.75 |
 | 12/2/26 | Language rules, fixed switch button bug, fixed overwriting words from starter lexicon bug | 3.0 |
-| 12/2/26 | Question words and phrasing | 0.5 |
-| **Total** |   | **25.5** |
+| 12/2/26 | Question words and phrasing, faeric pronunciation voice | 1.5 |
+| **Total** |   | **26.5** |

@@ -107,7 +107,7 @@ Travel </br>
     - [x] something to detect past/future tenses of words already in dictionary
     - [x] **me**/myself/I, **you**/yourself, **they**/themself/them, *he*/himself, she/herself
     - [x] ***suggested translations for words not in the dictionary***
-    - [ ] text to speech for pronunciation of Faeric???
+    - [x] Offline eSpeak NG phoneme playback for Faeric pronunciation
     - Conjugation Rules: 
         - Add pronoun to the beginning of the verb. 
         - Present = “u” + pronoun + verb 

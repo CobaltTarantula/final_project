@@ -22,7 +22,7 @@
         <div id="translation-content">
           {% if result is not none %}
             <p class="translation-result {% if direction == 'en_to_fae' %}faeric-text{% endif %}">{{ result }}</p>
-            {% if direction == 'en_to_fae' and pronunciation %}<p class="pronunciation-result"><span class="field-label">Pronunciation</span><span>{{ pronunciation }}</span></p>{% endif %}
+            {% if direction == 'en_to_fae' and pronunciation %}<p class="pronunciation-result"><span class="field-label">Pronunciation</span><span>{{ pronunciation }}</span><button class="speech-button" type="button" data-speak="{{ pronunciation }}" hidden>Listen</button></p>{% endif %}
             {% if direction == 'en_to_fae' and transliteration is not none %}<p class="pronunciation-result"><span class="field-label">English transliteration</span><code>{{ transliteration }}</code></p>{% endif %}
             {% if unknown_words %}<p class="unknown-note">Not found in lexicon: {{ unknown_words | join(", ") }}</p>{% else %}<p class="field-hint">All words matched your lexicon or rules.</p>{% endif %}
           {% else %}
@@ -71,14 +71,14 @@
                   <input class="faeric-text suggestion-root-faeric" name="suggestion_root_faeric" value="{{ suggestion.root_faeric }}" maxlength="120" required>
                 </label>
                 <p class="suggestion-transliteration suggestion-root-transliteration">English transliteration: <code>{{ suggestion.root_faeric|english_transliteration }}</code></p>
-                <p class="suggestion-pronunciation suggestion-root-pronunciation">Root pronunciation: {{ suggestion.root_pronunciation }}</p>
+                <p class="suggestion-pronunciation suggestion-root-pronunciation">Root pronunciation: <span>{{ suggestion.root_pronunciation }}</span> <button class="speech-button" type="button" data-speak="{{ suggestion.root_pronunciation }}" hidden>Listen</button></p>
                 <p class="field-hint">The root will be added first, then the {{ suggestion.tense }} form will be generated from it.</p>
               {% endif %}
               <label>Suggested Faeric word
                 <input class="faeric-text suggestion-derived-faeric" name="suggestion_faeric" value="{{ suggestion.faeric }}" maxlength="120" {% if suggestion.suggestion_type == 'verb_conjugation_from_root' %}readonly{% endif %} required>
               </label>
               <p class="suggestion-transliteration suggestion-derived-transliteration">English transliteration: <code>{{ suggestion.faeric|english_transliteration }}</code></p>
-              <p class="suggestion-pronunciation suggestion-derived-pronunciation">Pronunciation: {{ suggestion.pronunciation }}</p>
+              <p class="suggestion-pronunciation suggestion-derived-pronunciation">Pronunciation: <span>{{ suggestion.pronunciation }}</span> <button class="speech-button" type="button" data-speak="{{ suggestion.pronunciation }}" hidden>Listen</button></p>
               <div class="suggestion-actions">
                 <button class="primary-button" type="submit">Accept and add to dictionary</button>
                 <button class="secondary-button reject-suggestion" type="button">Reject</button>
@@ -98,6 +98,115 @@
       {% endfor %}
     {% else %}<p class="empty-state">Your saved translations will show up here.</p>{% endif %}
   </section>
+  {% if direction == 'en_to_fae' and result is not none and pronunciation %}<p class="speech-note">Listen uses offline eSpeak NG phoneme synthesis. Standalone rune names use your browser's voice.</p>{% endif %}
+  {% if pronunciation or suggestions %}
+  <p id="speech-status" class="speech-note" role="status" aria-live="polite" hidden></p>
+  <script type="module">
+    const buttons = [...document.querySelectorAll(".speech-button")];
+    const status = document.getElementById("speech-status");
+    const vendorBase = {{ url_for('static', filename='vendor/espeak-ng')|tojson }};
+    const asset = (name) => `${vendorBase}/${name}`;
+    const cleanPunctuation = (source) => source
+      .replace(/[.,!?;:()[\]{}"'“”‘’—–-]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const speechSegments = (source) => {
+      const segments = [];
+      const phonetic = /\/([^/]+)\//g;
+      let cursor = 0;
+      let match;
+      while ((match = phonetic.exec(source)) !== null) {
+        const name = cleanPunctuation(source.slice(cursor, match.index));
+        if (name) segments.push({ kind: "name", text: name });
+        const ipa = match[1].replace(/[.,!?;:()[\]{}"'“”‘’—–-]/g, " ").trim();
+        if (ipa) segments.push({ kind: "ipa", text: ipa });
+        cursor = phonetic.lastIndex;
+      }
+      const name = cleanPunctuation(source.slice(cursor));
+      if (name) segments.push({ kind: "name", text: name });
+      return segments;
+    };
+    const splitIPA = (source, limit = 480) => {
+      const words = source.split(/\s+/u);
+      const chunks = [];
+      let current = "";
+      for (const word of words) {
+        const candidate = current ? `${current} ${word}` : word;
+        if ([...candidate].length <= limit) {
+          current = candidate;
+          continue;
+        }
+        if (current) chunks.push(current);
+        if ([...word].length <= limit) {
+          current = word;
+          continue;
+        }
+        const symbols = [...word];
+        while (symbols.length > limit) chunks.push(symbols.splice(0, limit).join(""));
+        current = symbols.join("");
+      }
+      if (current) chunks.push(current);
+      return chunks;
+    };
+    const engineReady = (async () => {
+      const { init } = await import(asset("espeak-wasm-driver.js"));
+      await init({
+        wasmURL: asset("espeak-ng.wasm"),
+        dataURL: asset("espeak-ng.data"),
+        loaderURL: asset("espeak-ng.js"),
+        mappingURL: asset("faeric-ipa.json"),
+        voice: "la",
+      });
+      buttons.forEach((button) => { button.hidden = false; });
+      return import(asset("espeak-wasm-driver.js"));
+    })().catch((error) => {
+      status.hidden = false;
+      status.textContent = `Offline speech engine could not load: ${error.message}`;
+      return null;
+    });
+
+    document.addEventListener("click", async (event) => {
+      const button = event.target.closest(".speech-button");
+      if (!button) return;
+      button.disabled = true;
+      status.hidden = false;
+      status.textContent = "Preparing pronunciation…";
+      try {
+        const engine = await engineReady;
+        if (!engine) return;
+        const source = button.dataset.speak || "";
+        const segments = speechSegments(source);
+        if (!segments.length) {
+          status.hidden = true;
+          return;
+        }
+        for (const segment of segments) {
+          if (segment.kind === "ipa") {
+            for (const chunk of splitIPA(segment.text)) {
+              await engine.playIPA(chunk, { rate: 135 });
+            }
+          } else if ("speechSynthesis" in window && "SpeechSynthesisUtterance" in window) {
+            await new Promise((resolve, reject) => {
+              const utterance = new SpeechSynthesisUtterance(segment.text);
+              utterance.onend = resolve;
+              utterance.onerror = () => reject(new Error("Your browser could not play this rune name."));
+              window.speechSynthesis.cancel();
+              window.speechSynthesis.speak(utterance);
+            });
+          } else {
+            throw new Error("No speech support is available for this rune name.");
+          }
+        }
+        status.textContent = "";
+        status.hidden = true;
+      } catch (error) {
+        status.textContent = `Could not synthesize this pronunciation: ${error.message}`;
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+  {% endif %}
   {% if suggestions %}
     <script>
       (() => {
@@ -138,7 +247,7 @@
           const pronounce = (value) => value.split(/(\s+)/).map((part) => {
               if (!part || /^\s+$/.test(part)) return part;
               if (part.length === 1 && part !== "x" && runeNames[part]) return runeNames[part];
-              return `/${[...part].map((rune) => runePronunciations[rune] || rune).join("")}/`;
+              return `/${[...part].map((rune) => runePronunciations[rune] || runePronunciations[rune.toLowerCase()] || rune).join("")}/`;
             }).join("");
           const transliterate = (value) => value.toLowerCase().replace(/x/g, "'");
           const refreshPronunciation = () => {
@@ -146,13 +255,16 @@
               rootInput.value = canonicalFaeric(rootInput.value);
               faericInput.value = joinConjugation(prefix, rootInput.value, suffix);
               rootTransliteration.textContent = transliterate(rootInput.value);
-              form.querySelector(".suggestion-root-pronunciation").textContent = `Root pronunciation: ${pronounce(rootInput.value)}`;
+              const rootPronunciation = form.querySelector(".suggestion-root-pronunciation");
+              rootPronunciation.querySelector("span").textContent = pronounce(rootInput.value);
+              rootPronunciation.querySelector(".speech-button").dataset.speak = pronounce(rootInput.value);
             } else {
               faericInput.value = canonicalFaeric(faericInput.value);
             }
             derivedTransliteration.textContent = transliterate(faericInput.value);
             const generated = pronounce(faericInput.value);
-            pronunciation.textContent = `Pronunciation: ${generated}`;
+            pronunciation.querySelector("span").textContent = generated;
+            pronunciation.querySelector(".speech-button").dataset.speak = generated;
           };
           faericInput.addEventListener("input", refreshPronunciation);
           if (rootInput) rootInput.addEventListener("input", refreshPronunciation);

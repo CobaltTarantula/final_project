@@ -1327,7 +1327,12 @@ def preferred_pronoun(rows, direction):
 
 def pronunciation_for_affix(value):
     value = canonicalize_faeric_spelling(value)
-    return "".join(RUNE_PRONUNCIATIONS.get(char) or char for char in value)
+    return "".join(
+        RUNE_PRONUNCIATIONS.get(char)
+        or RUNE_PRONUNCIATIONS.get(char.lower())
+        or char
+        for char in value
+    )
 
 
 def pronunciation_for_faeric(value):
