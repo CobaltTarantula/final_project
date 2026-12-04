@@ -14,7 +14,10 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from flask import Flask, abort, g, jsonify, redirect, render_template, request, url_for
+from flask import (
+    Flask, Response, abort, g, jsonify, redirect, render_template, request,
+    stream_with_context, url_for,
+)
 
 
 ROOT = Path(__file__).resolve().parent
@@ -2304,6 +2307,26 @@ def page_data():
     }
 
 
+def csv_attachment(filename, headers, rows):
+    def generate():
+        buffer = io.StringIO(newline="")
+        writer = csv.writer(buffer)
+        yield "\ufeff"
+        writer.writerow(headers)
+        yield buffer.getvalue()
+        for row in rows:
+            buffer.seek(0)
+            buffer.truncate(0)
+            writer.writerow(row)
+            yield buffer.getvalue()
+
+    return Response(
+        stream_with_context(generate()),
+        content_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 def prefix_upper_bound(prefix):
     """Return the exclusive Unicode sort bound for a BINARY prefix range."""
     characters = list(prefix)
@@ -2734,7 +2757,8 @@ def dictionary():
         message = request.args.get("import_error", "CSV import failed.")[:200]
     if request.args.get("imported"):
         message = (
-            f"Imported {request.args.get('imported')} entries; "
+            f"Imported {request.args.get('imported')} entries and updated "
+            f"{request.args.get('updated', '0')} starter entries; "
             f"skipped {request.args.get('skipped', '0')} duplicates and "
             f"{request.args.get('invalid', '0')} invalid rows."
         )
@@ -2745,6 +2769,89 @@ def dictionary():
         filter_columns=[item["column"] for item in filters],
         filter_values=[item["value"] for item in filters],
         **page_data()
+    )
+
+
+@app.get("/dictionary/export.csv")
+def export_dictionary():
+    source_by_english = {}
+    source_by_faeric = {}
+    source_signatures = set()
+    for english, faeric, part_of_speech, _pronunciation, notes in SOURCE_LEXICON:
+        faeric = canonicalize_faeric_spelling(faeric)
+        source = {
+            "english_norm": normalize_english(english),
+            "english": english,
+            "faeric": faeric,
+            "faeric_norm": normalize_faeric(faeric),
+            "part_of_speech": part_of_speech,
+            "notes": notes,
+        }
+        source["signature"] = (
+            source["english_norm"], source["faeric_norm"], part_of_speech, notes
+        )
+        source_by_english.setdefault(source["english_norm"], []).append(source)
+        source_by_faeric.setdefault(source["faeric_norm"], []).append(source)
+        source_signatures.add(source["signature"])
+
+    def rows():
+        db = connect_db()
+        try:
+            source_english = list(source_by_english)
+            if source_english:
+                placeholders = ",".join("?" for _ in source_english)
+                current_source_rows = db.execute(
+                    f"SELECT english_norm, faeric, part_of_speech, notes "
+                    f"FROM lexicon_entries WHERE english_norm IN ({placeholders})",
+                    source_english,
+                ).fetchall()
+            else:
+                current_source_rows = []
+            current_signatures = {
+                (
+                    row["english_norm"], normalize_faeric(row["faeric"]),
+                    row["part_of_speech"], row["notes"],
+                )
+                for row in current_source_rows
+            }
+
+            for row in db.execute(
+                "SELECT english, faeric, english_norm, part_of_speech, notes "
+                "FROM lexicon_entries ORDER BY id"
+            ):
+                signature = (
+                    row["english_norm"], normalize_faeric(row["faeric"]),
+                    row["part_of_speech"], row["notes"],
+                )
+                if signature in source_signatures:
+                    continue
+
+                replacement = None
+                normalized_faeric = normalize_faeric(row["faeric"])
+                for source in source_by_faeric.get(normalized_faeric, []):
+                    if source["signature"] not in current_signatures:
+                        replacement = source
+                        break
+                if replacement is None:
+                    for source in source_by_english.get(row["english_norm"], []):
+                        if source["signature"] not in current_signatures:
+                            replacement = source
+                            break
+
+                yield (
+                    row["english"], row["faeric"], row["part_of_speech"], row["notes"],
+                    "replace" if replacement else "add",
+                    replacement["english"] if replacement else "",
+                    replacement["faeric"] if replacement else "",
+                )
+        finally:
+            db.close()
+
+    return csv_attachment(
+        "faeric-dictionary-changes.csv",
+        ("english", "faeric", "part_of_speech", "notes", "action",
+         "previous_english", "previous_faeric"),
+        rows(),
     )
 
 
@@ -2842,8 +2949,25 @@ def import_dictionary():
         )
 
     db = get_db()
-    imported = skipped = invalid = 0
+    imported = skipped = invalid = updated = 0
     batch = []
+
+    def flush_batch():
+        nonlocal imported, skipped
+        if not batch:
+            return
+        before = db.total_changes
+        db.executemany(
+            """INSERT OR IGNORE INTO lexicon_entries
+               (english, faeric, english_norm, faeric_norm, part_of_speech, notes, pronunciation)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            batch,
+        )
+        inserted = db.total_changes - before
+        imported += inserted
+        skipped += len(batch) - inserted
+        batch.clear()
+
     db.execute("BEGIN")
     try:
         for source_row in reader:
@@ -2859,10 +2983,52 @@ def import_dictionary():
             pronunciation = pronunciation_for_faeric(faeric)
             part_of_speech = row.get("part_of_speech", "")
             notes = row.get("notes", "")
-            values = (english, faeric, part_of_speech, notes)
+            action = row.get("action", "add").casefold() or "add"
+            previous_english = row.get("previous_english", "").strip()
+            previous_faeric = canonicalize_faeric_spelling(
+                row.get("previous_faeric", "").strip()
+            )
+            values = (english, faeric, part_of_speech, notes, previous_english, previous_faeric)
             if not english or not faeric or max(map(len, values)) > 120:
                 invalid += 1
                 continue
+            if action not in {"add", "replace"}:
+                invalid += 1
+                continue
+            if action == "replace" and (not previous_english or not previous_faeric):
+                invalid += 1
+                continue
+
+            if action == "replace":
+                flush_batch()
+                previous_norm = normalize_faeric(previous_faeric)
+                prior_rows = db.execute(
+                    "SELECT id, faeric FROM lexicon_entries "
+                    "WHERE english_norm = ? AND faeric_norm COLLATE NOCASE = ? ORDER BY id",
+                    (normalize_english(previous_english), previous_norm),
+                ).fetchall()
+                prior = next(
+                    (candidate for candidate in prior_rows
+                     if normalize_faeric(candidate["faeric"]) == previous_norm),
+                    None,
+                )
+                if prior is not None:
+                    try:
+                        db.execute(
+                            "UPDATE lexicon_entries SET english = ?, faeric = ?, "
+                            "english_norm = ?, faeric_norm = ?, part_of_speech = ?, "
+                            "notes = ?, pronunciation = ? WHERE id = ?",
+                            (
+                                english, faeric, normalize_english(english),
+                                normalize_faeric(faeric), part_of_speech, notes,
+                                pronunciation, prior["id"],
+                            ),
+                        )
+                        updated += 1
+                    except sqlite3.IntegrityError:
+                        skipped += 1
+                    continue
+
             batch.append(
                 (
                     english, faeric, normalize_english(english), normalize_faeric(faeric),
@@ -2870,27 +3036,9 @@ def import_dictionary():
                 )
             )
             if len(batch) >= 1000:
-                before = db.total_changes
-                db.executemany(
-                    """INSERT OR IGNORE INTO lexicon_entries
-                       (english, faeric, english_norm, faeric_norm, part_of_speech, notes, pronunciation)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                    batch,
-                )
-                imported += db.total_changes - before
-                skipped += len(batch) - (db.total_changes - before)
-                batch.clear()
+                flush_batch()
 
-        if batch:
-            before = db.total_changes
-            db.executemany(
-                """INSERT OR IGNORE INTO lexicon_entries
-                   (english, faeric, english_norm, faeric_norm, part_of_speech, notes, pronunciation)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                batch,
-            )
-            imported += db.total_changes - before
-            skipped += len(batch) - (db.total_changes - before)
+        flush_batch()
         db.execute(
             "UPDATE app_metadata SET value = "
             "CAST(CAST(value AS INTEGER) + ? AS TEXT) WHERE key = 'lexicon_entry_count'",
@@ -2914,7 +3062,7 @@ def import_dictionary():
 
     return redirect(
         url_for(
-            "dictionary", imported=imported, skipped=skipped, invalid=invalid,
+            "dictionary", imported=imported, updated=updated, skipped=skipped, invalid=invalid,
             q=request.form.get("q", "")[:120],
             column=request.form.get("column", "all"),
             page=request.form.get("page", 1),
@@ -2994,6 +3142,122 @@ def delete_rule(rule_id):
     return redirect(url_for("rules", deleted="1"))
 
 
+@app.get("/history/export.csv")
+def export_history():
+    def rows():
+        db = connect_db()
+        try:
+            for row in db.execute(
+                "SELECT source_language, target_language, original_text, translated_text, "
+                "pronunciation_text, unknown_words, created_at "
+                "FROM translation_history ORDER BY id"
+            ):
+                yield tuple(row)
+        finally:
+            db.close()
+
+    return csv_attachment(
+        "faeric-translation-history.csv",
+        ("source_language", "target_language", "original_text", "translated_text",
+         "pronunciation", "unknown_words", "created_at"),
+        rows(),
+    )
+
+
+@app.post("/history/import")
+def import_history():
+    upload = request.files.get("file")
+    if upload is None or not upload.filename:
+        return redirect(url_for("history", import_error="Choose a CSV file."))
+
+    text_stream = io.TextIOWrapper(upload.stream, encoding="utf-8-sig", newline="")
+    reader = csv.DictReader(text_stream)
+    required_columns = {
+        "source_language", "target_language", "original_text", "translated_text",
+        "pronunciation", "unknown_words", "created_at",
+    }
+    headers = {name.strip().casefold() for name in (reader.fieldnames or []) if name}
+    if not required_columns.issubset(headers):
+        text_stream.detach()
+        return redirect(url_for(
+            "history",
+            import_error="History CSV needs source_language, target_language, original_text, "
+                         "translated_text, pronunciation, unknown_words, and created_at columns.",
+        ))
+
+    db = get_db()
+    valid_languages = {
+        row["code"] for row in db.execute("SELECT code FROM languages")
+    }
+    imported = skipped = invalid = 0
+    db.execute("BEGIN")
+    try:
+        for source_row in reader:
+            if any(key is None or not isinstance(value, str) for key, value in source_row.items()):
+                invalid += 1
+                continue
+            row = {
+                (key or "").strip().casefold(): value
+                for key, value in source_row.items()
+            }
+            source_language = row.get("source_language", "").strip()
+            target_language = row.get("target_language", "").strip()
+            original_text = row.get("original_text", "")
+            translated_text = row.get("translated_text", "")
+            pronunciation = row.get("pronunciation", "")
+            unknown_words = row.get("unknown_words", "")
+            created_at = row.get("created_at", "").strip()
+
+            if (
+                source_language not in valid_languages
+                or target_language not in valid_languages
+                or not original_text.strip()
+                or not created_at
+                or max(
+                    len(original_text), len(translated_text), len(pronunciation),
+                    len(unknown_words), len(created_at),
+                ) > 10000
+            ):
+                invalid += 1
+                continue
+
+            values = (
+                source_language, target_language, original_text, translated_text,
+                pronunciation, unknown_words, created_at,
+            )
+            exists = db.execute(
+                "SELECT 1 FROM translation_history WHERE source_language = ? "
+                "AND target_language = ? AND original_text = ? AND translated_text = ? "
+                "AND pronunciation_text = ? AND unknown_words = ? AND created_at = ? LIMIT 1",
+                values,
+            ).fetchone()
+            if exists:
+                skipped += 1
+                continue
+
+            db.execute(
+                "INSERT INTO translation_history "
+                "(source_language, target_language, original_text, translated_text, "
+                "pronunciation_text, unknown_words, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                values,
+            )
+            imported += 1
+
+        db.commit()
+    except (csv.Error, UnicodeDecodeError, sqlite3.Error):
+        db.rollback()
+        return redirect(url_for(
+            "history", import_error="Could not import that CSV. Save it as UTF-8 and try again."
+        ))
+    finally:
+        text_stream.detach()
+
+    return redirect(url_for(
+        "history", imported=imported, skipped=skipped, invalid=invalid
+    ))
+
+
 @app.route("/history")
 def history():
     db = get_db()
@@ -3015,7 +3279,16 @@ def history():
         }
         for row in rows
     ]
-    return render_template("history.html", rows=rows, **page_data())
+    message = None
+    if request.args.get("import_error"):
+        message = request.args.get("import_error", "History CSV import failed.")[:300]
+    elif request.args.get("imported") is not None:
+        message = (
+            f"Imported {request.args.get('imported')} history rows; "
+            f"skipped {request.args.get('skipped', '0')} duplicates and "
+            f"{request.args.get('invalid', '0')} invalid rows."
+        )
+    return render_template("history.html", rows=rows, message=message, **page_data())
 
 
 @app.get("/runes")

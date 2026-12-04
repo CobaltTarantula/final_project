@@ -88,7 +88,7 @@ textarea::placeholder, .placeholder-result { color: #8a948b; }
 .import-form label, .dictionary-search label { display: grid; gap: 5px; color: var(--muted); font-size: 12px; }
 .import-form input[type="file"] { max-width: 100%; font-size: 13px; }
 .import-form .field-hint { flex-basis: 100%; margin: 0; }
-.secondary-button { padding: 8px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); font: inherit; font-size: 13px; cursor: pointer; }
+.secondary-button { display: inline-flex; align-items: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); color: var(--ink); font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
 .secondary-button:hover { background: var(--green-soft); }
 .dictionary-search { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 10px 0; }
 .dictionary-search input, .dictionary-search select { min-width: min(180px, 100%); padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }

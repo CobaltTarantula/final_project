@@ -2,7 +2,14 @@
 {% block title %}History · Faeric{% endblock %}
 {% block content %}
   <h1>Translation history</h1>
-  <p class="subtitle">Your latest 100 translations, saved on this computer.</p>
+  <p class="subtitle">Your latest 100 translations, saved on this computer. The CSV export includes your full history.</p>
+  {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+  <form method="post" action="{{ url_for('import_history') }}" enctype="multipart/form-data" class="import-form">
+    <label>Import translation history from CSV<input type="file" name="file" accept=".csv,text/csv" required></label>
+    <p class="field-hint">Use a history CSV exported from this app. Exact duplicate rows are skipped.</p>
+    <button class="secondary-button" type="submit">Import history CSV</button>
+    <a class="secondary-button" href="{{ url_for('export_history') }}">Export translation history</a>
+  </form>
   {% if rows %}<div class="history-list">
     {% for row in rows %}<article class="history-entry"><div class="history-meta"><span>{{ row.source_name }} → {{ row.target_name }}</span><time>{{ row.created_at }}</time></div><div class="history-pair"><p class="{% if row.source_language == 'fae' %}faeric-text{% endif %}">{{ row.original_text }}</p><span aria-hidden="true">→</span><div><p class="{% if row.target_language == 'fae' %}faeric-text{% endif %}">{{ row.translated_text }}</p>{% if row.target_language == 'fae' and row.pronunciation_text %}<small class="pronunciation-text">Pronunciation: {{ row.pronunciation_text|pronunciation_case }}</small><small class="pronunciation-text">English transliteration: <code>{{ row.translated_text|english_transliteration }}</code></small>{% endif %}</div></div>{% if row.unknown_words %}<p class="unknown-note">Not found in lexicon: {{ row.unknown_words }}</p>{% endif %}</article>{% endfor %}
   </div>{% else %}<p class="empty-state">No translations saved yet. Try translating a phrase.</p>{% endif %}

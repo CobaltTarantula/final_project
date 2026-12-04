@@ -22,8 +22,9 @@
     <input type="hidden" name="column" value="{{ search_column }}">
     <input type="hidden" name="page" value="{{ page }}">
     {% for filter in filters %}<input type="hidden" name="filter_column" value="{{ filter.column }}"><input type="hidden" name="filter_value" value="{{ filter.value }}">{% endfor %}
-    <p class="field-hint">CSV columns: English, Faeric. Optional columns: part_of_speech, notes. Any pronunciation column is ignored because sounds are generated from the runes.</p>
+    <p class="field-hint">CSV columns: English, Faeric. Optional columns: part_of_speech, notes. Exported change files also include action columns so edited starter entries can replace their original versions when imported into a fork.</p>
     <button class="secondary-button" type="submit">Import CSV</button>
+    <a class="secondary-button" href="{{ url_for('export_dictionary') }}">Export dictionary changes</a>
   </form>
   <section class="list-section">
     <div class="section-heading"><h2>Lexicon entries</h2><span>{{ total_entries }} matching terms · page {{ page }} of {{ page_count }}</span></div>
