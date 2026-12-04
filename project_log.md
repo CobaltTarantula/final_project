@@ -37,4 +37,5 @@
 | 12/2/26 | Started Final Report, created collaboration doc (to be a pdf in the future) | 0.75 |
 | 12/2/26 | Language rules, fixed switch button bug, fixed overwriting words from starter lexicon bug | 3.0 |
 | 12/2/26 | Question words and phrasing, faeric pronunciation voice, switch button bug fixed, faeric to english translation now functioning | 2.0 |
-| **Total** |   | **27.0** |
+| 12/4/26 | Collaboration Doc | 0.5 |
+| **Total** |   | **27.5** |
