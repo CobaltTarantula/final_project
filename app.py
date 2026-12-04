@@ -341,8 +341,13 @@ def integer_from_faeric_numeral(value):
 
 
 def normalize_faeric(value):
-    # These five lowercase spellings are aliases for their documented rune keys.
-    return canonicalize_faeric_spelling(value)
+    # Capitalization distinguishes standalone rune keys. Inside words, rune
+    # capitalization is visual, so case-insensitive spellings should match.
+    canonical = canonicalize_faeric_spelling(value)
+    return "".join(
+        part if part.isspace() or len(part) == 1 else part.lower()
+        for part in re.split(r"(\s+)", canonical)
+    )
 
 
 def faeric_conjugation_form(*components):
@@ -555,6 +560,10 @@ def initialize_db():
     db.execute(
         "CREATE INDEX IF NOT EXISTS idx_lexicon_faeric_norm "
         "ON lexicon_entries(faeric_norm, id)"
+    )
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_lexicon_faeric_norm_nocase "
+        "ON lexicon_entries(faeric_norm COLLATE NOCASE, id)"
     )
     db.execute(
         "CREATE INDEX IF NOT EXISTS idx_lexicon_pos_faeric "
@@ -1258,12 +1267,19 @@ def fetch_lexicon_entries(db, field, keys):
     if field not in {"english_norm", "faeric_norm"}:
         raise ValueError("Unsupported lexicon lookup field")
     rows_by_id = {}
+    expected_faeric_keys = set(keys) if field == "faeric_norm" else None
     key_list = list(keys)
     for start in range(0, len(key_list), LEXICON_LOOKUP_BATCH_SIZE):
         batch = key_list[start:start + LEXICON_LOOKUP_BATCH_SIZE]
         placeholders = ",".join("?" for _ in batch)
-        query = f"SELECT * FROM lexicon_entries WHERE {field} IN ({placeholders}) ORDER BY id"
+        collation = " COLLATE NOCASE" if field == "faeric_norm" else ""
+        query = (
+            f"SELECT * FROM lexicon_entries WHERE {field}{collation} IN ({placeholders}) "
+            "ORDER BY id"
+        )
         for row in db.execute(query, batch):
+            if expected_faeric_keys is not None and normalize_faeric(row["faeric"]) not in expected_faeric_keys:
+                continue
             rows_by_id[row["id"]] = row
     return sorted(rows_by_id.values(), key=lambda row: row["id"])
 
@@ -1848,7 +1864,10 @@ def translate_text(text, direction, entries, rules, conjugations):
     target_key = "faeric" if forward else "english"
     words = {}
     for row in entries:
-        words.setdefault(row[source_key], []).append(row)
+        normalized_source = (
+            row[source_key] if forward else normalize_faeric(row["faeric"])
+        )
+        words.setdefault(normalized_source, []).append(row)
     if forward:
         for alias, (canonical, note_match) in PRONOUN_ALIASES.items():
             if alias in words:
@@ -2371,7 +2390,9 @@ def translate():
         )
         if direction not in {"en_to_fae", "fae_to_en"}:
             direction = "en_to_fae"
-        if not original:
+        if not original and action == "switch_direction":
+            direction = "fae_to_en" if direction == "en_to_fae" else "en_to_fae"
+        elif not original:
             message = "Enter a word or short phrase to translate."
         elif len(original) > MAX_TEXT_LENGTH:
             message = f"Keep phrases to {MAX_TEXT_LENGTH} characters or fewer."

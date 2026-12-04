@@ -14,7 +14,7 @@
     <div class="language-panels">
       <label class="language-box" for="text">
         <span class="field-label" id="source-language-label">{% if direction == 'en_to_fae' %}English{% else %}Faeric{% endif %}</span>
-        <textarea id="text" name="text" maxlength="500" class="{% if direction == 'fae_to_en' %}faeric-text{% endif %}" placeholder="{% if direction == 'en_to_fae' %}Type an English word or short sentence…{% else %}Type Faeric runes or Latin transliteration…{% endif %}" required>{{ original }}</textarea>
+        <textarea id="text" name="text" maxlength="500" class="{% if direction == 'fae_to_en' %}faeric-text{% endif %}" placeholder="{% if direction == 'en_to_fae' %}Type an English word or short sentence…{% else %}Type Faeric runes or Latin transliteration…{% endif %}">{{ original }}</textarea>
         <span class="field-hint">Up to 500 characters</span>
       </label>
       <section class="language-box result-box" aria-live="polite" aria-label="Translation result">
