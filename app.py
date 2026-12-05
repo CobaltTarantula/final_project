@@ -259,6 +259,7 @@ IRREGULAR_ADJECTIVE_FORMS = {
 PRONOUN_ALIASES = {
     "me": ("i", ""),
     "myself": ("i", ""),
+    "it": ("he", ""),
     "mine": ("my", ""),
     "us": ("we", ""),
     "ourselves": ("we", ""),
@@ -1197,6 +1198,10 @@ def candidate_lexicon_keys(text, direction, rules):
             pronoun_alias = PRONOUN_ALIASES.get(normalized_word)
             if pronoun_alias:
                 keys.add(normalize_english(pronoun_alias[0]))
+            if normalized_word in ENGLISH_BE_FORMS:
+                # Noun subjects may need the inferred singular/plural pronoun
+                # inserted by translate_text before the be-form is conjugated.
+                keys.update(("he", "they"))
             keys.update(english_verb_lookup_candidates(word))
             keys.update(english_gerund_lemma_candidates(word))
             keys.update(english_participle_lemma_candidates(word))
@@ -1860,6 +1865,61 @@ def next_nonspace_index(pieces, index):
     return index
 
 
+def inject_implicit_copular_pronouns(pieces, words):
+    """Supply a Faeric agreement pronoun for noun subjects before forms of be."""
+    insertions = {}
+    for auxiliary_index, piece in enumerate(pieces):
+        auxiliary = piece.casefold() if piece.isalnum() else ""
+        if auxiliary not in ENGLISH_BE_FORMS:
+            continue
+
+        subject_words = []
+        cursor = auxiliary_index - 1
+        while cursor >= 0 and len(subject_words) < 6:
+            if pieces[cursor].isspace():
+                cursor -= 1
+                continue
+            if not pieces[cursor].isalnum():
+                break
+            subject_words.append(pieces[cursor].casefold())
+            cursor -= 1
+
+        if not subject_words:
+            continue
+        if any(word in ENGLISH_BE_FORMS for word in subject_words):
+            continue
+        if any(
+            word in PRONOUN_ALIASES
+            or any(row["part_of_speech"] == "pronoun" for row in words.get(word, []))
+            for word in subject_words
+        ):
+            continue
+
+        demonstrative = next(
+            (word for word in subject_words if word in {"this", "that", "these", "those"}),
+            None,
+        )
+        if demonstrative in {"these", "those"}:
+            inferred_pronoun = "they"
+        elif demonstrative in {"this", "that"}:
+            inferred_pronoun = "it"
+        else:
+            # Without an explicit demonstrative, the English be form provides
+            # number for a noun subject: is/was are singular; are/were plural.
+            inferred_pronoun = "they" if auxiliary in {"are", "were"} else "it"
+
+        insertions[auxiliary_index] = inferred_pronoun
+
+    if not insertions:
+        return pieces
+    expanded = []
+    for index, piece in enumerate(pieces):
+        if index in insertions:
+            expanded.append(insertions[index])
+        expanded.append(piece)
+    return expanded
+
+
 def translate_text(text, direction, entries, rules, conjugations):
     """Translate vocabulary and apply configured affix and conjugation rules."""
     forward = direction == "en_to_fae"
@@ -1893,7 +1953,9 @@ def translate_text(text, direction, entries, rules, conjugations):
     if forward:
         # Apply the source document's pronoun + verb conjugation to simple
         # English subject/verb phrases. English past and "will" are recognized.
-        raw_pieces = TOKEN_RE.findall(text)
+        raw_pieces = inject_implicit_copular_pronouns(
+            TOKEN_RE.findall(text), words
+        )
         index = 0
         generated_forms = set()
         generated_pronunciations = {}
