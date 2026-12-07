@@ -16,7 +16,7 @@ from pathlib import Path
 
 from flask import (
     Flask, Response, abort, g, jsonify, redirect, render_template, request,
-    stream_with_context, url_for,
+    send_from_directory, stream_with_context, url_for,
 )
 
 
@@ -3370,6 +3370,19 @@ def history():
 @app.get("/runes")
 def runes():
     return render_template("runes.html", runes=RUNE_REFERENCE, **page_data())
+
+
+@app.get("/source-textures/rocks.jpg")
+def stone_texture():
+    return send_from_directory(
+        str(ROOT / "sources"), "rocks.jpg", mimetype="image/jpeg", conditional=True
+    )
+
+
+@app.get("/rune-art")
+def rune_art():
+    text = request.args.get("text", "")[:MAX_TEXT_LENGTH]
+    return render_template("artwork.html", text=text, **page_data())
 
 
 @app.get("/numbers")

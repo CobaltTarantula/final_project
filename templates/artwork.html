@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Rune Art · Faeric{% endblock %}
+{% block content %}
+  <h1>Faeric Rune Art</h1>
+  <p class="subtitle">Turn Faeric writing into a downloadable image. Rendering happens locally in your browser.</p>
+
+  <section class="art-layout" aria-label="Create Faeric rune artwork">
+    <div class="art-controls">
+      <label for="art-text">Faeric text</label>
+      <textarea id="art-text" class="faeric-text" maxlength="500" rows="5" placeholder="Type Faeric runes or Latin transliteration…">{{ text }}</textarea>
+      <label for="art-style">Material and style</label>
+      <select id="art-style">
+        <option value="stone">Stone engraving</option>
+        <option value="glow">Glowing energy</option>
+        <option value="parchment">Ink on parchment</option>
+      </select>
+      <label for="art-wear">Edge smudge <span class="optional">(stone only)</span></label>
+      <div class="art-wear-control">
+        <input id="art-wear" type="range" min="0" max="3" step="0.1" value="1.1">
+        <output id="art-wear-value" for="art-wear">1.1</output>
+      </div>
+      <label for="art-dirt">Dirt / scuff <span class="optional">(stone only)</span></label>
+      <div class="art-wear-control">
+        <input id="art-dirt" type="range" min="0" max="3" step="0.1" value="0">
+        <output id="art-dirt-value" for="art-dirt">0.0</output>
+      </div>
+      <p class="field-hint">Smudge chips and roughens rune edges; dirt and scuffs weather the whole stone surface. Text wraps automatically. PNG size: 1280 × 720 pixels.</p>
+      <div class="art-actions">
+        <button class="primary-button" id="render-art" type="button">Render image</button>
+        <button class="secondary-button" id="download-art" type="button" disabled>Download PNG</button>
+      </div>
+      <p class="speech-note" id="art-status" role="status" aria-live="polite">Enter text and render a design.</p>
+    </div>
+
+    <div class="art-preview-wrap">
+      <canvas id="art-canvas" width="1280" height="720" data-stone-texture="{{ url_for('stone_texture') }}" role="img" aria-label="Preview of Faeric rune artwork">
+        Your browser does not support the artwork preview canvas.
+      </canvas>
+    </div>
+  </section>
+  <script src="{{ url_for('static', filename='artwork.js') }}" defer></script>
+{% endblock %}

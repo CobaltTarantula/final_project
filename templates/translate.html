@@ -33,6 +33,8 @@
     </div>
     <button class="primary-button" type="submit">Translate phrase</button>
   </form>
+  {% if direction == 'en_to_fae' and result %}<p><a class="secondary-button" href="{{ url_for('rune_art', text=result) }}">Create image from Faeric result</a></p>
+  {% elif direction == 'fae_to_en' and original %}<p><a class="secondary-button" href="{{ url_for('rune_art', text=original) }}">Create image from Faeric input</a></p>{% endif %}
 
   {% if suggestions %}
     <dialog class="suggestion-dialog" id="suggestion-dialog" aria-labelledby="suggestion-title">

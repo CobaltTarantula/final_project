@@ -16,6 +16,7 @@
         <a class="{% if request.endpoint == 'rules' %}active{% endif %}" href="{{ url_for('rules') }}">Rules</a>
         <a class="{% if request.endpoint == 'runes' %}active{% endif %}" href="{{ url_for('runes') }}">Runes</a>
         <a class="{% if request.endpoint == 'numbers' %}active{% endif %}" href="{{ url_for('numbers') }}">Numbers</a>
+        <a class="{% if request.endpoint == 'rune_art' %}active{% endif %}" href="{{ url_for('rune_art') }}">Rune Art</a>
         <a class="{% if request.endpoint == 'history' %}active{% endif %}" href="{{ url_for('history') }}">History</a>
       </nav>
     </header>
