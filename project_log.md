@@ -40,4 +40,5 @@
 | 12/4/26 | Collaboration Doc, change_files with dictionary changes and translation history with support, report updated | 1.5 |
 | 12/5/26 | Fixed bug with unrecognized "it" pronoun | 0.5 |
 | 12/6/26 | Plurality generalized, rune art progress | 0.75 |
-| **Total** |   | **30.25** |
+| 12/7/26 | Collaboration exported to pdf | 0.25 |
+| **Total** |   | **30.5** |
