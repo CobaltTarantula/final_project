@@ -201,6 +201,7 @@ RUNE_PRONUNCIATIONS = {
     item["rune"]: item["ipa"].strip("/") for item in RUNE_REFERENCE
 }
 RUNE_PRONUNCIATIONS["x"] = "ʔ"
+FAERIC_PLURAL_MARKER = "x"
 FAERIC_CONSONANT_CLASHES = {("k", "m"), ("m", "n")}
 IRREGULAR_PAST_FORMS = {"hold": "held", "have": "had"}
 ENGLISH_BE_FORMS = {
@@ -375,6 +376,11 @@ def faeric_conjugation_form(*components):
     return canonicalize_faeric_spelling(result)
 
 
+def faeric_plural_form(noun):
+    """Mark a Faeric noun as plural with the final glottal-stop rune."""
+    return canonicalize_faeric_spelling(noun + FAERIC_PLURAL_MARKER)
+
+
 def connect_db():
     Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(app.config["DATABASE"])
@@ -463,6 +469,14 @@ def initialize_db():
         CREATE INDEX IF NOT EXISTS idx_history_created
             ON translation_history(created_at DESC);
         """
+    )
+
+    # Plural marking is built into noun translation. Remove the old UI rule
+    # that applied English -s -> Faeric x as a generic suffix to any word.
+    db.execute(
+        """DELETE FROM language_rules
+           WHERE kind = 'suffix' AND lower(name) = 'plural'
+             AND lower(source_suffix) = 's' AND lower(target_suffix) = 'x'"""
     )
 
     # Upgrade databases created by the first starter version. It required every
@@ -1211,8 +1225,8 @@ def candidate_lexicon_keys(text, direction, rules):
         else:
             # The final x glottal-stop plural marker is stripped during reverse
             # lookup so the singular noun entry is available to the translator.
-            if normalized_word.endswith("x") and len(normalized_word) > 1:
-                keys.add(normalized_word[:-1])
+            if normalized_word.endswith(FAERIC_PLURAL_MARKER) and len(normalized_word) > 1:
+                keys.add(normalized_word[:-len(FAERIC_PLURAL_MARKER)])
             for _degree, _source_suffix, target_suffix in ADJECTIVE_DEGREE_SUFFIXES:
                 if normalized_word.endswith(target_suffix) and len(normalized_word) > len(target_suffix):
                     keys.add(normalized_word[:-len(target_suffix)])
@@ -2277,12 +2291,12 @@ def translate_text(text, direction, entries, rules, conjugations):
                 ]
                 if noun_rows:
                     chosen = noun_rows[0]
-                    result = canonicalize_faeric_spelling(chosen[target_key] + "x")
+                    result = faeric_plural_form(chosen[target_key])
                     result_pronunciation = pronunciation_for_faeric(result)
                     break
-        if result is None and not forward and normalized.endswith("x"):
+        if result is None and not forward and normalized.endswith(FAERIC_PLURAL_MARKER):
             noun_rows = [
-                row for row in words.get(normalized[:-1], [])
+                row for row in words.get(normalized[:-len(FAERIC_PLURAL_MARKER)], [])
                 if row["part_of_speech"] == "noun"
             ]
             if noun_rows:

@@ -2,12 +2,13 @@
 {% block title %}Language rules · Faeric{% endblock %}
 {% block content %}
   <h1>Language rules</h1>
-  <p class="subtitle">The translator applies built-in verb and adjective patterns, then checks saved suffix mappings.</p>
+  <p class="subtitle">The translator applies built-in noun, verb, and adjective patterns, then checks saved custom suffix mappings.</p>
   {% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
   <div class="rule-explainer"><strong>Verb conjugation from the source guide</strong><p>For a known subject pronoun followed by a known verb, the translator joins the rule, pronoun, and full infinitive into one Faeric word with no spaces. A glottal stop is inserted at a conjugation boundary for a clashing pair such as nn, mm, km, or mn. Its pronunciation is joined into one string too. English am/is/are and was/were use the saved Faeric verb for be with the present or past pattern. When followed by a known -ing verb, those forms instead select the ongoing pattern; when followed by a known past participle, they select passive. Have/has/had followed by a known past participle selects the completed pattern. Simple past forms ending in -ed and future phrases using will select the past and future patterns.</p></div>
   <div class="table-wrap"><table><thead><tr><th>Tense</th><th>Faeric form</th><th>Source rule</th></tr></thead><tbody>
     {% for rule in conjugations %}<tr><td>{{ rule.name }}</td><td><code>{% if rule.prefix %}{{ rule.prefix }} + {% endif %}pronoun + verb{% if rule.suffix %} + {{ rule.suffix }}{% endif %}</code></td><td>{{ rule.description }}</td></tr>{% endfor %}
   </tbody></table></div>
+  <div class="rule-explainer"><strong>Noun plurality (built in)</strong><p>When a recognized English plural maps to a noun in the dictionary, the translator uses the singular Faeric noun and adds the final <code>x</code> rune for the glottal-stop plural marker. Reverse translation removes that marker and forms the English plural. Common irregular English plurals are handled by the translator too.</p></div>
   <div class="rule-explainer"><strong>Negation</strong><p>The negation particle is <code>zun</code> and precedes the conjugated Faeric verb. English do-support, be, have, and will negation are folded into the selected Faeric verb pattern.</p></div>
   <div class="rule-explainer"><strong>Questions</strong><p>English auxiliary questions such as <em>Do you hold?</em> are reordered internally so the Faeric subject and verb pattern can be applied. Wh-words stay at the beginning, and the question mark is preserved. When translating back, the subject and auxiliary return to English question order.</p></div>
   <div class="rule-explainer"><strong>Adjective degree patterns</strong><p>These patterns apply only when the English base word is a dictionary adjective. Existing exact dictionary forms take precedence. English spelling changes such as <em>bigger → big</em>, <em>nicer → nice</em>, and <em>happiest → happy</em> are recognized before adding the Faeric ending. Common irregular forms such as <em>better → good</em> and <em>best → good</em> use the same degree endings. Reverse translation returns regularized forms such as “gooder” and “goodest.”</p></div>
@@ -17,7 +18,7 @@
   </tbody></table></div>
   <div class="rule-explainer"><strong>Optional suffix mappings</strong><p>These apply to a word after exact lexicon lookup. For an English → Faeric translation, the app removes the English suffix, looks up the stem, and adds the Faeric suffix. Reverse translation applies the inverse mapping.</p></div>
   <form method="post" class="entry-form">
-    <label>Rule name<input name="name" maxlength="80" placeholder="Plural" required></label>
+    <label>Rule name<input name="name" maxlength="80" placeholder="Custom mapping" required></label>
     <label>English suffix<input name="source_suffix" maxlength="80" placeholder="s" required></label>
     <label>Faeric suffix<input name="target_suffix" maxlength="80" placeholder="i" required></label>
     <label>Description <span class="optional">(optional)</span><input name="description" maxlength="80" placeholder="How this inflection is used"></label>
